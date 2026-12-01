@@ -307,6 +307,53 @@ async def h_alignview(request):
     return web.json_response(info)
 
 
+PREVIEW_DIR = os.path.join(ROOT, "activity", "preview")      # mau giong preview: LUU VINH VIEN (khong TTL nhu cache chunk)
+PREVIEW_MAX_FILES = 300
+PREVIEW_BASE_TONE = 60
+_preview_lock = asyncio.Lock()
+
+
+async def h_preview(request):
+    """Mau giong cua 1 mora (mac dinh ああ) o cao do goc 60, luu theo hash tren dia. Client phat ngay khi them note
+    (doi cao do bang playbackRate) thay vi tieng piano; lan dau moi gen, ve sau chi doc file."""
+    try:
+        body = await request.json()
+        lyric = (str(body.get("lyric") or "ああ").strip() or "ああ")[:8]
+        params = dict(body.get("params") or {})
+        params["transpose"] = 0
+        chunks, usts, p = _parse_track({"notes": [{"pos": 0, "dur": 960, "tone": PREVIEW_BASE_TONE, "lyric": lyric}],
+                                   "ppq": 480, "tempos": [[0, 120]], "params": params, "track": "preview"})
+    except (ValueError, KeyError, TypeError) as e:
+        return _deny(400, str(e))
+    h = chunks[0].hash
+    path = os.path.join(PREVIEW_DIR, f"{h}.wav")
+    hdr = {"X-Base-Tone": str(PREVIEW_BASE_TONE + int(p.get("transpose", 0) or 0)), "Cache-Control": "private, max-age=31536000, immutable",
+           "Access-Control-Expose-Headers": "X-Base-Tone"}
+    if not os.path.exists(path):
+        from arona.tts import synth as S
+        async with _preview_lock:
+            if not os.path.exists(path):
+                async with S.synth_lock:
+                    audio, _, err = await S._post_synth(usts[0], "application/octet-stream", chunking.chunk_params(p, chunks[0]), SYNTH_TIMEOUT_S)
+                if not audio:
+                    return _deny(502, str(err) or "preview synth failed")
+                os.makedirs(PREVIEW_DIR, exist_ok=True)
+                with open(path + ".tmp", "wb") as f:
+                    f.write(audio)
+                os.replace(path + ".tmp", path)
+                try:
+                    files = sorted((os.path.join(PREVIEW_DIR, n) for n in os.listdir(PREVIEW_DIR) if n.endswith(".wav")), key=os.path.getmtime)
+                    for old in files[:max(0, len(files) - PREVIEW_MAX_FILES)]:
+                        os.remove(old)
+                except OSError:
+                    pass
+    try:
+        with open(path, "rb") as f:
+            return web.Response(body=f.read(), content_type="audio/wav", headers=hdr)
+    except OSError:
+        return _deny(502, "preview unavailable; retry")
+
+
 def _prune_cache() -> None:
     try:
         now = time.time()
@@ -1396,6 +1443,7 @@ def make_app() -> web.Application:
         web.post("/api/vocal/plan", h_plan),
         web.post("/api/vocal/chunk", h_chunk),
         web.post("/api/vocal/alignview", h_alignview),
+        web.post("/api/vocal/preview", h_preview),
         web.post("/api/vocal/cancel", h_cancel),
         web.get("/api/chess/state", h_chess_state),
         web.post("/api/chess/move", h_chess_move),
