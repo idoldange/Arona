@@ -11,7 +11,7 @@ def get_function_execution_message(func_name: str, func_args: dict) -> str:
 
     # web
     if func_name == "web_search":
-        queries = func_args.get("query", [])
+        queries = func_args.get("queries") or func_args.get("query") or func_args.get("q") or []
         if isinstance(queries, list):
             #queries = queries[:2] #no need
             query_str = ", ".join(f"'{q}'" for q in queries)
@@ -538,7 +538,7 @@ def _done_web_search(args, result, data):
         return "No results"
     if "search service temporarily unavailable" in low[:300]:
         return "Failed"
-    q = args.get("query", [])
+    q = args.get("queries") or args.get("query") or args.get("q") or []
     nq = len(q) if isinstance(q, list) else 1
     failed = (len(_re.findall(r"^### Search for .*? failed", result, _re.M))
               + len(_re.findall(r"^### Results for .*?:\s*\n\s*ERR:", result, _re.M)))
