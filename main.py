@@ -1792,6 +1792,9 @@ async def ask_gemini_metered(*args, quota_user_id=None, **kwargs):
     free pool, _remember_working_key charges the quota (and ask_gemini blocks the fallback
     with "byok_quota_exhausted" when the free allowance is used up).
   Returns the normal ask_gemini result, or an {"error": ...} dict when blocked."""
+  # Scheduled tasks / daemon wakes are user-facing chat turns: let them inherit the
+  # user's persisted fallback model (and the BYOK ladder), unlike internal helpers.
+  kwargs.setdefault("allow_model_override", True)
   if quota_user_id is None:
     return await ask_gemini(*args, **kwargs)
   try:
@@ -4500,7 +4503,7 @@ def _affection_scope(message):
     return None
 
 
-async def ask_gemini(model_name: str = None, text: str = "", attachments: list = None, temperature: float = None, max_retries: int = None, max_attempts: int = None, sys_prompt: bool = True, timeout: int = None, custom_sys_prompt:str=None, msg_history="", enable_functions: bool = True, max_function_turns: int = None, level: str = None, message: discord.Message = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="") -> dict:
+async def ask_gemini(model_name: str = None, text: str = "", attachments: list = None, temperature: float = None, max_retries: int = None, max_attempts: int = None, sys_prompt: bool = True, timeout: int = None, custom_sys_prompt:str=None, msg_history="", enable_functions: bool = True, max_function_turns: int = None, level: str = None, message: discord.Message = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", allow_model_override: bool = False) -> dict:
   """
   Send a prompt to the Gemini API with smart key fallback.
 
@@ -4523,6 +4526,10 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
   - **max_function_turns**: Maximum number of function call turns (default from config).
   - **message**: The Discord message object associated with the request (optional).
   - **safety_note**: A note about safety guidelines to include in the request (optional).
+  - **allow_model_override**: When True, a default-model request may be replaced by the
+    persisted global/per-user fallback model (e.g. after a 429). Internal helper calls
+    (summaries, personalization) leave this False so they always use the model they asked
+    for instead of inheriting the chat path's fallback model.
 
   ### Returns:
   - A dictionary containing the model's response.
@@ -4534,8 +4541,9 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
   # Use config defaults if parameters not provided
   model_name = model_name or DEFAULT_MODEL
   # Whether the caller explicitly asked for a specific (non-default) model — if so, no
-  # override (global or per-user) should touch it. Checked before any override is applied.
-  _model_explicitly_requested = model_name != DEFAULT_MODEL
+  # override (global or per-user) should touch it. When allow_model_override is False the
+  # request is treated as explicit too, so internal helpers keep their requested model.
+  _model_explicitly_requested = (not allow_model_override) or (model_name != DEFAULT_MODEL)
   temperature = temperature if temperature is not None else DEFAULT_TEMPERATURE
   max_retries = max_retries or MAX_RETRIES
   # None -> config default; config default is -1 (unlimited). Normalize to an int so the
@@ -6398,6 +6406,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           message=message,
           typing_pause_event=typing_pause_event,
           level=escalate_thinking_level,
+          allow_model_override=True,
         )
   
             
@@ -8502,7 +8511,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
         console.log("===== [END MESSAGE] =====", "INFO")
         return
 
-      raw_reply = await ask_gemini(model_name, reply_text, attachments=gemini_attachments, sys_prompt=True, msg_history=history, temperature=temperature, timeout=60000, enable_functions=True, message=message, typing_pause_event=_pause_typing, rules=special_rules, level="low", safety_note=safety_note)
+      raw_reply = await ask_gemini(model_name, reply_text, attachments=gemini_attachments, sys_prompt=True, msg_history=history, temperature=temperature, timeout=60000, enable_functions=True, message=message, typing_pause_event=_pause_typing, rules=special_rules, level="low", safety_note=safety_note, allow_model_override=True)
 
       if not (isinstance(raw_reply, dict) and raw_reply.get("error")):
         apikeys.increment_quota(resolve_id(message.author.id))
