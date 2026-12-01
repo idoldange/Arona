@@ -2346,13 +2346,16 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
       return " ".join(parts)
 
     if function_name == "web_search":
-      queries = args.get("query")
+      # Schema key is "queries"; still accept legacy "query"/"q" in case the model slips.
+      queries = args.get("queries") or args.get("query") or args.get("q")
       if not queries:
         return "Error: No query provided"
       
       # The model might send a single string instead of a list. Let's be robust.
       if isinstance(queries, str):
           queries = [queries]
+      queries = [str(x) for x in queries if x is not None]
+      args["queries"] = queries  # keep tool_status (done message) in sync
 
       # Validation for each query
       for query in queries:

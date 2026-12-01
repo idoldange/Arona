@@ -33,7 +33,7 @@ _FUNC_HINTS: dict[str, str] = {
         "Strings must be exact — whitespace matters."
     ),
     "web_search": (
-        "Call `web_search` with `query` (array of strings). "
+        "Call `web_search` with `queries` (array of strings). "
         "Do NOT simulate search results inline."
     ),
     "web_fetch": (
@@ -53,7 +53,7 @@ _FUNC_SIGNATURES: list[tuple[re.Pattern, str]] = [
     (re.compile(r'\brun_code\b|\brun_shell\b|```python|```bash|```sh\b', re.I), "run_code"),
     (re.compile(r'\bcreate_files\b|\"filename\"\s*:', re.I), "create_files"),
     (re.compile(r'\bedit_file\b|\"old_content\"\s*:|\"new_content\"\s*:', re.I), "edit_file"),
-    (re.compile(r'\bweb_search\b|\"query\"\s*:\s*\[', re.I), "web_search"),
+    (re.compile(r'\bweb_search\b|\"queries\"\s*:\s*\[', re.I), "web_search"),
     (re.compile(r'\bweb_fetch\b|\"url\"\s*:\s*\[', re.I), "web_fetch"),
     (re.compile(r'\bschedule_loop\b|\"loop_at_time\"\s*:', re.I), "schedule_loop"),
     (re.compile(r'\bchub\b|\"doc_id\"\s*:', re.I), "chub"),
