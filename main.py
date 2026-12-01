@@ -4578,6 +4578,11 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
       using_own_keys = True
       num_own_keys = len(own_keys)
 
+  # Admins (config.ADMINS) get the BYOK model ladder even without bringing their
+  # own key — they still draw from the shared free pool, but run the better model.
+  is_admin = message is not None and message.author.id in ADMINS
+  use_byok_models = using_own_keys or is_admin
+
   # Apply a persisted model override (e.g. RATE_LIMIT_MODEL saved after an earlier
   # all-429), but only when the caller didn't explicitly request a specific model. A BYOK
   # user's own remembered fallback (_BYOK_LAST_WORKING_MODEL, set when THEIR own key(s)
@@ -4587,17 +4592,17 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
   # BYOK requests use their own model ladder (config.BYOK_*); free-tier requests keep the
   # shared ladder. Resolved after own-key detection so a BYOK user never inherits the free
   # pool's model choices (and vice versa).
-  _default_model = BYOK_DEFAULT_MODEL if using_own_keys else DEFAULT_MODEL
-  _fallback_model = BYOK_FALLBACK_MODEL if using_own_keys else FALLBACK_MODEL
-  _rate_limit_model = BYOK_RATE_LIMIT_MODEL if using_own_keys else RATE_LIMIT_MODEL
-  _rate_limit_model_ = BYOK_RATE_LIMIT_MODEL_ if using_own_keys else RATE_LIMIT_MODEL_
+  _default_model = BYOK_DEFAULT_MODEL if use_byok_models else DEFAULT_MODEL
+  _fallback_model = BYOK_FALLBACK_MODEL if use_byok_models else FALLBACK_MODEL
+  _rate_limit_model = BYOK_RATE_LIMIT_MODEL if use_byok_models else RATE_LIMIT_MODEL
+  _rate_limit_model_ = BYOK_RATE_LIMIT_MODEL_ if use_byok_models else RATE_LIMIT_MODEL_
 
   if not _model_explicitly_requested:
-    _byok_model_override = _BYOK_LAST_WORKING_MODEL.get(byok_user_id) if using_own_keys else None
+    _byok_model_override = _BYOK_LAST_WORKING_MODEL.get(byok_user_id) if use_byok_models else None
     if _byok_model_override:
       console.log(f"[KEY_STATE] Applying BYOK per-user model override for {byok_user_id}: {_byok_model_override}", "INFO")
       model_name = _byok_model_override
-    elif using_own_keys:
+    elif use_byok_models:
       model_name = _default_model
     elif _LAST_WORKING_MODEL:
       console.log(f"[KEY_STATE] Applying persisted model override: {_LAST_WORKING_MODEL}", "INFO")
@@ -4993,13 +4998,18 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
       using_own_keys = True
       num_own_keys = len(own_keys)
 
+  # Admins (config.ADMINS) get the BYOK model ladder even without bringing their
+  # own key — they still draw from the shared free pool, but run the better model.
+  is_admin = message is not None and message.author.id in ADMINS
+  use_byok_models = using_own_keys or is_admin
+
   # BYOK requests use their own model ladder (config.BYOK_*); free-tier requests keep the
   # shared ladder. Reassigned to the shared ladder below if this BYOK request falls back
   # into the free key pool.
-  _default_model = BYOK_DEFAULT_MODEL if using_own_keys else DEFAULT_MODEL
-  _fallback_model = BYOK_FALLBACK_MODEL if using_own_keys else FALLBACK_MODEL
-  _rate_limit_model = BYOK_RATE_LIMIT_MODEL if using_own_keys else RATE_LIMIT_MODEL
-  _rate_limit_model_ = BYOK_RATE_LIMIT_MODEL_ if using_own_keys else RATE_LIMIT_MODEL_
+  _default_model = BYOK_DEFAULT_MODEL if use_byok_models else DEFAULT_MODEL
+  _fallback_model = BYOK_FALLBACK_MODEL if use_byok_models else FALLBACK_MODEL
+  _rate_limit_model = BYOK_RATE_LIMIT_MODEL if use_byok_models else RATE_LIMIT_MODEL
+  _rate_limit_model_ = BYOK_RATE_LIMIT_MODEL_ if use_byok_models else RATE_LIMIT_MODEL_
 
   history = msg_history if isinstance(msg_history, list) else []
   _initial_ctx_len = len(history)  # track original context window for load_more_context
@@ -5832,8 +5842,8 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           # into global state. Only a round where the free-pool portion of key_order was
           # present AND itself fully 429'd counts as genuine free-pool exhaustion.
           _free_pool_exhausted_this_round = usable_free_keys > 0 and _free_429_count == usable_free_keys
-          _should_persist = (not using_own_keys) or _free_pool_exhausted_this_round
-          _scope_note = "" if _should_persist else " (BYOK own-key only — switching locally for this user, NOT persisted globally)"
+          _should_persist = (not use_byok_models) or (using_own_keys and _free_pool_exhausted_this_round)
+          _scope_note = "" if _should_persist else " (BYOK model — switching locally for this user, NOT persisted globally)"
           # NOTE: own key(s) are NOT marked exhausted here anymore — this is only the
           # FIRST all-429 round, before the fallback model tiers below even get a shot.
           # Marking exhausted this early used to make every future request today skip
@@ -5845,7 +5855,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
             _tpm_limited_keys.clear()
             if _should_persist:
               await _update_last_working_model(_rate_limit_model)  # persist so next session starts on fallback
-            if using_own_keys:
+            if use_byok_models:
               # Per-user fallback, independent of the global override — read back on this
               # same user's next request even when the global state stays untouched.
               _BYOK_LAST_WORKING_MODEL[byok_user_id] = _rate_limit_model
@@ -5858,7 +5868,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
             _tpm_limited_keys.clear()
             if _should_persist:
               await _update_last_working_model(_rate_limit_model_)  # persist so next session starts on fallback
-            if using_own_keys:
+            if use_byok_models:
               _BYOK_LAST_WORKING_MODEL[byok_user_id] = _rate_limit_model_
             if _bonus_rounds_used < _BONUS_ROUND_CAP:
               _bonus_round_pending = True  # make sure this model actually gets a shot before giving up
