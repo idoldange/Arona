@@ -611,6 +611,15 @@ def build_prompt(diff, truncated, stat, log, lang_key="vi", lang_name="Vietnames
     if truncated:
         parts.append(f"NOTE: the diff below is cut at {limit} characters; later files are missing. "
                      "Use the file list above and read_file to cover them.\n")
+    try:    # tom tat submodule / GPT-SoVITS da commit rieng trong cung dot sync (sync_subs.py ghi) -> dua vao thong bao Discord duy nhat
+        with open(os.path.join(SCRIPT_DIR, ".sync_context.txt"), "r", encoding="utf-8") as _f:
+            _ctx = _f.read().strip()
+        if _ctx:
+            parts.append("ALSO INCLUDED IN THIS SYNC (already committed and pushed separately with their own commit messages; "
+                         "the commit message of THIS repo must only describe its own diff below, but the Discord <message> "
+                         "announcement should mention these too, as ONE combined message):\n" + _ctx[:3000] + "\n")
+    except OSError:
+        pass
     parts.append(f"Diff:\n{diff}")
     return "\n".join(parts)
 
@@ -624,6 +633,9 @@ def parse_args(argv=None):
                     help="cach goi chu bot trong thong bao: 'anh' (mac dinh) hoac 'chi'")
     ap.add_argument("--name", default="",
                     help="ten chu bot tu chon; truyen thi bo qua viec tra remote + GitHub API")
+    ap.add_argument("--no-announce", action="store_true",
+                    help="chi viet commit message (.commit_msg.txt) cho repo hien tai, KHONG tao/xoa .discord_msg.txt "
+                         "(dung cho submodule / GPT-SoVITS de chi co 1 thong bao Discord tu repo chinh)")
     return ap.parse_args(argv)
 
 
@@ -642,7 +654,7 @@ def main():
         login = get_owner_login()
         owner = get_owner_name(login)
     print(f"[owner] {owner} ({login or 'custom'}); goi la: {args.call}", file=sys.stderr)
-    if os.path.exists(MSG_FILE):
+    if os.path.exists(MSG_FILE) and not args.no_announce:
         os.remove(MSG_FILE)   # khong de thong bao cu bi gui lai
 
     limit = DIFF_MAX_CHARS
@@ -669,7 +681,7 @@ def main():
                 if not commit:
                     raise ValueError("empty response")
                 _write(OUT_FILE, commit)
-                if ann:
+                if ann and not args.no_announce:
                     _write(MSG_FILE, ann)
                     print(f"[announce] {len(ann)} chars -> {MSG_FILE}", file=sys.stderr)
                 else:
