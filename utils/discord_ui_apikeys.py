@@ -114,7 +114,10 @@ class ListKeysView(discord.ui.View):
 def build_addkey_embed() -> tuple[discord.Embed, "ApiKeyView"]:
     embed = discord.Embed(
         title="Add your own Gemini API key",
-        description="Enter your key(s) below to skip the daily free-tier limit (don't worry, it's free).\nMultiple keys can be entered, comma separated. New keys are added to your existing ones.",
+        description=(
+            "Enter your key(s) below to skip the daily free-tier limit and run on a better model (don't worry, it's free).\n"
+            "Multiple keys can be entered, comma separated. New keys are added to your existing ones."
+        ),
         color=discord.Color.blurple(),
     )
     return embed, ApiKeyView()

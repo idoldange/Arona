@@ -36,8 +36,8 @@ _FUNC_HINTS: dict[str, str] = {
         "Call `web_search` with `query` (array of strings). "
         "Do NOT simulate search results inline."
     ),
-    "web_crawl": (
-        "Call `web_crawl` with `url` (array of strings)."
+    "web_fetch": (
+        "Call `web_fetch` with `url` (array of strings)."
     ),
     "schedule_loop": (
         "Call `schedule_loop`. `loop_at_time` MUST be exactly \"HH:MM\" (e.g. \"23:00\") — "
@@ -54,7 +54,7 @@ _FUNC_SIGNATURES: list[tuple[re.Pattern, str]] = [
     (re.compile(r'\bcreate_files\b|\"filename\"\s*:', re.I), "create_files"),
     (re.compile(r'\bedit_file\b|\"old_content\"\s*:|\"new_content\"\s*:', re.I), "edit_file"),
     (re.compile(r'\bweb_search\b|\"query\"\s*:\s*\[', re.I), "web_search"),
-    (re.compile(r'\bweb_crawl\b|\"url\"\s*:\s*\[', re.I), "web_crawl"),
+    (re.compile(r'\bweb_fetch\b|\"url\"\s*:\s*\[', re.I), "web_fetch"),
     (re.compile(r'\bschedule_loop\b|\"loop_at_time\"\s*:', re.I), "schedule_loop"),
     (re.compile(r'\bchub\b|\"doc_id\"\s*:', re.I), "chub"),
     (re.compile(r'\bsend_files\b|\"file_refs\"\s*:', re.I), "send_files"),

@@ -17,10 +17,17 @@ STATUS_PUBLISH = True
 
 # ── Gemini API ───────────────────────────────────────────────
 
-DEFAULT_MODEL       = "gemini-3.6-flash"
-FALLBACK_MODEL      = "gemini-3.5-flash-lite"# 503
+DEFAULT_MODEL       = "gemini-3.5-flash-lite"
+FALLBACK_MODEL      = "gemini-3.6-flash"     # 503
 RATE_LIMIT_MODEL    = "gemini-3.5-flash-lite"# 429
 RATE_LIMIT_MODEL_   = "gemini-4-hydrogen"    # 429 on RATE_LIMIT_MODEL
+
+#BYOK
+BYOK_DEFAULT_MODEL       = "gemini-3.6-flash"
+BYOK_FALLBACK_MODEL      = "gemini-3.5-flash-lite"  # 503
+BYOK_RATE_LIMIT_MODEL    = "gemini-3.5-flash-lite"  # 429
+BYOK_RATE_LIMIT_MODEL_   = "gemini-4-hydrogen"      # 429 on RATE_LIMIT_MODEL
+
 LITE_MODEL          = "gemini-3.5-flash-lite"
 LIVE_MODEL          = "gemini-3.1-flash-live-preview"
 DEFAULT_TEMPERATURE = 1.0

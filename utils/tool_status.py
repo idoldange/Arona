@@ -24,7 +24,7 @@ def get_function_execution_message(func_name: str, func_args: dict) -> str:
         filename = image_url.split("/")[-1].split("?")[0] if image_url else "image"
         return f"-# <:web_search:1484030926995587132> Reverse image searching for {filename}..."
 
-    elif func_name == "web_crawl":
+    elif func_name == "web_fetch":
         urls = func_args.get("url", [])
         if isinstance(urls, list) and urls:
             url_display = urls[0].split("/")[2] if urls[0].startswith("http") else urls[0]
@@ -549,7 +549,7 @@ def _done_web_search(args, result, data):
     return f"{base}, {failed} failed" if failed else base
 
 
-def _done_web_crawl(args, result, data):
+def _done_web_fetch(args, result, data):
     urls = args.get("url", [])
     n = len(urls) if isinstance(urls, list) else 1
     failed = (len(_re.findall(r"^### Crawl for .*? failed", result, _re.M))
@@ -725,7 +725,7 @@ _GITHUB_DONE = {
 
 _DONE_OVERRIDES = {
     "web_search": _done_web_search,
-    "web_crawl": _done_web_crawl,
+    "web_fetch": _done_web_fetch,
     "run_code": _done_run_code,
     "create_files": _done_create_files,
     "edit_file": _done_edit_file,

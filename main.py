@@ -2821,7 +2821,7 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
 
 
 
-    elif function_name == "web_crawl":
+    elif function_name == "web_fetch":
       urls = args.get("url")
       if not urls:
         return "Error: No URL provided"
@@ -2839,7 +2839,7 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
         max_chars_per_page = 15000
       max_chars_per_page = max(1000, min(40000, max_chars_per_page))
 
-      console.log(f"Executing web_crawl for: {urls} (max_chars_per_page={max_chars_per_page})", "INFO")
+      console.log(f"Executing web_fetch for: {urls} (max_chars_per_page={max_chars_per_page})", "INFO")
       result = await crawl_page_text(urls, max_chars=max_chars_per_page)
       if result and result.strip():
         if len(result) > 40000: # A larger limit for multiple pages
@@ -4583,11 +4583,22 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
   # user's own remembered fallback (_BYOK_LAST_WORKING_MODEL, set when THEIR own key(s)
   # got rate-limited) takes priority over the global free-pool override, since it reflects
   # their key(s)' state specifically and says nothing about the shared pool's health.
+  #
+  # BYOK requests use their own model ladder (config.BYOK_*); free-tier requests keep the
+  # shared ladder. Resolved after own-key detection so a BYOK user never inherits the free
+  # pool's model choices (and vice versa).
+  _default_model = BYOK_DEFAULT_MODEL if using_own_keys else DEFAULT_MODEL
+  _fallback_model = BYOK_FALLBACK_MODEL if using_own_keys else FALLBACK_MODEL
+  _rate_limit_model = BYOK_RATE_LIMIT_MODEL if using_own_keys else RATE_LIMIT_MODEL
+  _rate_limit_model_ = BYOK_RATE_LIMIT_MODEL_ if using_own_keys else RATE_LIMIT_MODEL_
+
   if not _model_explicitly_requested:
     _byok_model_override = _BYOK_LAST_WORKING_MODEL.get(byok_user_id) if using_own_keys else None
     if _byok_model_override:
       console.log(f"[KEY_STATE] Applying BYOK per-user model override for {byok_user_id}: {_byok_model_override}", "INFO")
       model_name = _byok_model_override
+    elif using_own_keys:
+      model_name = _default_model
     elif _LAST_WORKING_MODEL:
       console.log(f"[KEY_STATE] Applying persisted model override: {_LAST_WORKING_MODEL}", "INFO")
       model_name = _LAST_WORKING_MODEL
@@ -4855,12 +4866,12 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
           continue  # Try next key; 401 can be transient or due to key restrictions
         if resp.status in (500, 502, 503):
           # Don't rotate key — server errors are transient. Backoff on same key.
-          if resp.status == 503 and model == DEFAULT_MODEL and use_smart_fallback:
+          if resp.status == 503 and model == _default_model and use_smart_fallback:
             _default_model_503_retries += 1
             if _default_model_503_retries >= DEFAULT_MODEL_503_RETRIES:
-              console.log(f"[{model}] {_default_model_503_retries} 503s on default model, falling back to {FALLBACK_MODEL}", "WARN")
-              model = FALLBACK_MODEL
-              if FALLBACK_MODEL == "gemini-2.5-flash":
+              console.log(f"[{model}] {_default_model_503_retries} 503s on default model, falling back to {_fallback_model}", "WARN")
+              model = _fallback_model
+              if _fallback_model == "gemini-2.5-flash":
                 payload["generationConfig"].pop("thinkingConfig", None)
           _recovered = False
           for _bo in range(3):  # 1s → 2s → 4s
@@ -4916,9 +4927,9 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
 
   result = await try_request(model_name)
   
-  if "error" in result and model_name != FALLBACK_MODEL:
-    console.log(f"Fallback to {FALLBACK_MODEL}", "WARN")
-    result = await try_request(FALLBACK_MODEL, use_smart_fallback=True)
+  if "error" in result and model_name != _fallback_model:
+    console.log(f"Fallback to {_fallback_model}", "WARN")
+    result = await try_request(_fallback_model, use_smart_fallback=True)
   
   return result
 
@@ -4981,6 +4992,15 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
       keys = own_keys + GEMINI_API_KEY
       using_own_keys = True
       num_own_keys = len(own_keys)
+
+  # BYOK requests use their own model ladder (config.BYOK_*); free-tier requests keep the
+  # shared ladder. Reassigned to the shared ladder below if this BYOK request falls back
+  # into the free key pool.
+  _default_model = BYOK_DEFAULT_MODEL if using_own_keys else DEFAULT_MODEL
+  _fallback_model = BYOK_FALLBACK_MODEL if using_own_keys else FALLBACK_MODEL
+  _rate_limit_model = BYOK_RATE_LIMIT_MODEL if using_own_keys else RATE_LIMIT_MODEL
+  _rate_limit_model_ = BYOK_RATE_LIMIT_MODEL_ if using_own_keys else RATE_LIMIT_MODEL_
+
   history = msg_history if isinstance(msg_history, list) else []
   _initial_ctx_len = len(history)  # track original context window for load_more_context
   _turn1_entry = None  # turn-1 user entry; reused (not re-appended from pristine attachments) on same-turn retries
@@ -5163,7 +5183,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           "thinkingLevel": level,
           "includeThoughts": INCLUDE_THOUGHT,
         }
-      elif model_name == DEFAULT_MODEL:
+      elif model_name == _default_model:
         payload["generationConfig"]["thinkingConfig"] = {"includeThoughts": INCLUDE_THOUGHT}
       
       if sys_prompt:
@@ -5469,20 +5489,20 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
                 console.log(f"[UNSTICK] {_consecutive_503_count} consecutive 503s, firing decoy request with different context", "WARN")
                 asyncio.create_task(fire_unstick_request())
                 _consecutive_503_count = 0  # reset so it can fire again after N more consecutive 503s
-              if model_name == DEFAULT_MODEL:
-                # Keep retrying DEFAULT_MODEL until DEFAULT_MODEL_503_RETRIES 503s
-                # have been seen, only then fall back to FALLBACK_MODEL.
+              if model_name == _default_model:
+                # Keep retrying the default model until DEFAULT_MODEL_503_RETRIES 503s
+                # have been seen, only then fall back to the fallback model.
                 _default_model_503_count += 1
                 if _default_model_503_count >= DEFAULT_MODEL_503_RETRIES:
-                  console.log(f"[503] {_default_model_503_count} 503s on default model, falling back to {FALLBACK_MODEL}", "WARN")
-                  model_name = FALLBACK_MODEL
-                  if FALLBACK_MODEL == "gemini-2.5-flash":
+                  console.log(f"[503] {_default_model_503_count} 503s on default model, falling back to {_fallback_model}", "WARN")
+                  model_name = _fallback_model
+                  if _fallback_model == "gemini-2.5-flash":
                     payload["generationConfig"].pop("thinkingConfig", None)
                     _disable_thinking = True
-              elif round_num == 0 and model_name != RATE_LIMIT_MODEL:
-                console.log(f"503 on round 1, falling back to {FALLBACK_MODEL}", "WARN")
-                model_name = FALLBACK_MODEL
-                if FALLBACK_MODEL == "gemini-2.5-flash":
+              elif round_num == 0 and model_name != _rate_limit_model:
+                console.log(f"503 on round 1, falling back to {_fallback_model}", "WARN")
+                model_name = _fallback_model
+                if _fallback_model == "gemini-2.5-flash":
                   payload["generationConfig"].pop("thinkingConfig", None)
                   _disable_thinking = True
               if message is not None and message.channel.id not in _overload_status_msgs:
@@ -5819,27 +5839,27 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           # Marking exhausted this early used to make every future request today skip
           # straight past a perfectly usable key+fallback-model combo (see the splice
           # block below, which is the actually-correct place to mark exhaustion).
-          if model_name != RATE_LIMIT_MODEL:
-            console.log(f"[429-ALL] All {len(key_order)} keys returned 429, switching to {RATE_LIMIT_MODEL} early{_scope_note}", "WARN")
-            model_name = RATE_LIMIT_MODEL
+          if model_name != _rate_limit_model:
+            console.log(f"[429-ALL] All {len(key_order)} keys returned 429, switching to {_rate_limit_model} early{_scope_note}", "WARN")
+            model_name = _rate_limit_model
             _tpm_limited_keys.clear()
             if _should_persist:
-              await _update_last_working_model(RATE_LIMIT_MODEL)  # persist so next session starts on fallback
+              await _update_last_working_model(_rate_limit_model)  # persist so next session starts on fallback
             if using_own_keys:
               # Per-user fallback, independent of the global override — read back on this
               # same user's next request even when the global state stays untouched.
-              _BYOK_LAST_WORKING_MODEL[byok_user_id] = RATE_LIMIT_MODEL
+              _BYOK_LAST_WORKING_MODEL[byok_user_id] = _rate_limit_model
             if _bonus_rounds_used < _BONUS_ROUND_CAP:
               _bonus_round_pending = True  # make sure this model actually gets a shot before giving up
               _bonus_rounds_used += 1
-          elif model_name == RATE_LIMIT_MODEL:
-            console.log(f"[429-ALL] All {len(key_order)} keys returned 429, switching to {RATE_LIMIT_MODEL_} early{_scope_note}", "WARN")
-            model_name = RATE_LIMIT_MODEL_
+          elif model_name == _rate_limit_model:
+            console.log(f"[429-ALL] All {len(key_order)} keys returned 429, switching to {_rate_limit_model_} early{_scope_note}", "WARN")
+            model_name = _rate_limit_model_
             _tpm_limited_keys.clear()
             if _should_persist:
-              await _update_last_working_model(RATE_LIMIT_MODEL_)  # persist so next session starts on fallback
+              await _update_last_working_model(_rate_limit_model_)  # persist so next session starts on fallback
             if using_own_keys:
-              _BYOK_LAST_WORKING_MODEL[byok_user_id] = RATE_LIMIT_MODEL_
+              _BYOK_LAST_WORKING_MODEL[byok_user_id] = _rate_limit_model_
             if _bonus_rounds_used < _BONUS_ROUND_CAP:
               _bonus_round_pending = True  # make sure this model actually gets a shot before giving up
               _bonus_rounds_used += 1
@@ -5861,6 +5881,10 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
             usable_free_keys = _deferred_free_keys
             _deferred_free_keys = 0
             model_name = DEFAULT_MODEL
+            # Now running on the shared free pool, so switch to the shared model ladder.
+            _default_model, _fallback_model, _rate_limit_model, _rate_limit_model_ = (
+              DEFAULT_MODEL, FALLBACK_MODEL, RATE_LIMIT_MODEL, RATE_LIMIT_MODEL_
+            )
             _tpm_limited_keys.clear()
             _bonus_round_pending = True
         else:
@@ -5883,6 +5907,10 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           console.log(f"[BYOK] User {byok_user_id}'s own key(s) were rejected this round ({last_error_detail}) — opening the shared free-tier pool ({_deferred_free_keys} keys) for this request", "WARN")
           usable_free_keys = _deferred_free_keys
           _deferred_free_keys = 0
+          # Now running on the shared free pool, so switch to the shared model ladder.
+          _default_model, _fallback_model, _rate_limit_model, _rate_limit_model_ = (
+            DEFAULT_MODEL, FALLBACK_MODEL, RATE_LIMIT_MODEL, RATE_LIMIT_MODEL_
+          )
           _tpm_limited_keys.clear()
           # Guarantee the pool actually gets a round even if the retry budget is already spent.
           _bonus_round_pending = True
@@ -8459,7 +8487,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
       if message.author.id not in ADMINS and not apikeys.check_quota(resolve_id(message.author.id)):
         used, limit = apikeys.get_quota_status(resolve_id(message.author.id))
         reset_ts = _next_midnight_pacific_ts()
-        await send_with_retry(message.channel, f"Daily free message limit reached ({used}/{limit}). Resets <t:{reset_ts}:R>.\nType `!arona addkey` to use your own key instead (don't worry, it's free).")
+        await send_with_retry(message.channel, f"Daily free message limit reached ({used}/{limit}). Resets <t:{reset_ts}:R>.\nType `!arona addkey` to use your own key instead — no daily limit, runs on a better model (don't worry, it's free).")
         console.log(f"User {message.author.display_name}'s daily free message limit reached ({used}/{limit}). Resets <t:{reset_ts}:R>.", "INFO")
         console.log("===== [END MESSAGE] =====", "INFO")
         return
@@ -8946,7 +8974,7 @@ async def on_message(message):
       "- `!arona forgetme`: Permanently delete all data Arona has stored about you (saved info, message history, account key)\n"
       "- `!arona tracking opt-out`: Stop presence tracking and delete your stored game history\n"
       "- `!arona tracking opt-in`: Resume presence tracking for new game sessions\n"
-      "- `!arona addkey`: Add your own Gemini API key(s) via an embed/modal, no daily limit\n"
+      "- `!arona addkey`: Add your own Gemini API key(s) via an embed/modal — no daily limit, runs on a better model\n"
       "- `!arona listkeys`: View your saved keys (ephemeral, only you can see)\n"
       "- `!arona removekey <index>`: Remove a key by its index from `!arona listkeys`\n"
       "- `!arona quota`: Check your remaining daily messages\n"
