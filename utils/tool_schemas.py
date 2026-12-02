@@ -168,6 +168,62 @@ def _slim_voice(tools):
     return out
 
 
+# Tools that are only declared conditionally inside get_gemini_tools (so they may be
+# missing from the maps below). Keep in sync with their declarations there.
+_EXTRA_TOOL_ARGS: dict[str, set[str]] = {
+    "join_voice": set(),
+    "send_feedback": {"content", "type"},
+    "fetch_guild_presence_summary": set(),
+}
+_TOOL_ARG_MAP: dict[str, set[str]] | None = None
+
+
+def _build_tool_arg_map() -> dict[str, set[str]]:
+    """tool name -> set of argument names declared in ANY variant of its schema
+    (text, voice-slim, per-group). Union is used so variants never reject each other."""
+    out: dict[str, set[str]] = {}
+
+    def add(tools):
+        for t in tools:
+            name = t.get("name")
+            if not name:
+                continue
+            props = (t.get("parameters") or {}).get("properties") or {}
+            out.setdefault(name, set()).update(props.keys())
+
+    for decl in get_gemini_tools(None):
+        add(decl.get("function_declarations", []))
+    for lst in _build_groups("").values():
+        add(lst)
+    add(_group_meta_tools())
+    add(DAEMON_TOOLS)
+    add(VOICE_SANDBOX_TOOLS)
+    add([DESKTOP_TOOL])
+    for name, props in _EXTRA_TOOL_ARGS.items():
+        out.setdefault(name, set()).update(props)
+    return out
+
+
+def validate_tool_args(name: str, args) -> str | None:
+    """Return an error string for the model if `args` has keys the tool's schema doesn't
+    declare, else None. Tools without a known schema are not validated."""
+    global _TOOL_ARG_MAP
+    if _TOOL_ARG_MAP is None:
+        _TOOL_ARG_MAP = _build_tool_arg_map()
+    valid = _TOOL_ARG_MAP.get(name)
+    if valid is None or not isinstance(args, dict):
+        return None
+    unknown = sorted(k for k in args if k not in valid)
+    if not unknown:
+        return None
+    shown = ", ".join(f"`{k}`" for k in unknown)
+    allowed = ", ".join(f"`{k}`" for k in sorted(valid)) or "none (this tool takes no arguments)"
+    return (
+        f"Error: unknown argument(s) {shown} for tool `{name}`. "
+        f"Valid arguments: {allowed}. Fix the call and try again."
+    )
+
+
 def get_gemini_tools(
     message: Union[discord.Message, None] = None,
     model_name: str = DEFAULT_MODEL,
