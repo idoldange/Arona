@@ -170,7 +170,7 @@ from typing import Dict, Tuple, Union, List, Any
 from games.chess import chess_manager
 # extracted modules
 from utils.tool_status import get_function_execution_message, get_function_done_message
-from utils.tool_schemas import get_gemini_tools
+from utils.tool_schemas import get_gemini_tools, validate_tool_args
 from utils.presence_tracker import PresenceTracker, PresenceTrackerDatabase
 from utils import tool_groups
 from utils.discord_ui import AskUserModal, MalformedRetryView, AskUserView
@@ -2297,6 +2297,12 @@ async def load_channel_history(channel, limit: int, current_message_id: int) -> 
 async def execute_function(function_name: str, args: dict, message: discord.Message) -> str:
   """Execute search functions called by model."""
   try:
+    # Reject args the schema doesn't declare, so the model sees its mistake immediately.
+    _arg_err = validate_tool_args(function_name, args)
+    if _arg_err:
+      console.log(f"[TOOL_ARGS] {function_name}: {_arg_err}", "WARN")
+      return _arg_err
+
     if function_name == "load_tools":
       groups = args.get("groups") or []
       if isinstance(groups, str):
@@ -2346,8 +2352,7 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
       return " ".join(parts)
 
     if function_name == "web_search":
-      # Schema key is "queries"; still accept legacy "query"/"q" in case the model slips.
-      queries = args.get("queries") or args.get("query") or args.get("q")
+      queries = args.get("queries")
       if not queries:
         return "Error: No query provided"
       
