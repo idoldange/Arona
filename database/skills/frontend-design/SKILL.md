@@ -73,6 +73,18 @@ React 18 + hooks. Tailwind utility classes pre-loaded. Available: `recharts`, `l
 
 ---
 
+## Anti-Slop Floor (non-negotiable)
+
+- **No invented data.** No fake stats, "Trusted by 10,000+", testimonials, or sample numbers presented as real. Dashboards use data Sensei gave or are labeled "sample data".
+- **Real states.** Show empty and error states with a plain-words message and a retry; never "Oops! Something went wrong".
+- **Keyboard & a11y.** Never `outline: none` without a `:focus-visible` replacement. Every input has a `<label>` or `aria-label` (placeholder is not a label). Clickable things are `<button>`/`<a>`, not `<div>`. `alt` on images.
+- **Motion.** One staggered load animation max; add `@media (prefers-reduced-motion: reduce)` to disable it. No `transition: all`, no infinite pulsing, no cards that grow on hover.
+- **Icons.** No emoji as icons; use Font Awesome / lucide. No icon-in-tinted-square feature grids, no tracked-caps eyebrow labels, no gradient text, no glow shadows, no cards inside cards.
+- **No decorative dots** beside every label; state must be readable in words, not color alone.
+- **Brand wins.** If Sensei states a brand rule (e.g. a gradient is the brand), keep it.
+
+---
+
 ## Quality Checklist
 
 - [ ] Dark mode by default unless context explicitly calls for light
