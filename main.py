@@ -1781,7 +1781,24 @@ def clean_gemini_response(text: str, history: list = None) -> str:
   text = re.sub(r'-#\s*File\(s\)\s*\n\s*\[[^\]]+?\s*—\s*Preview\]\(https?://arona\.hangdongwibu\.io/artifact/[^)]+?\)\s*\n\s*\(Note for Arona: This message is auto-generated when you use the `send_files` tool\. Do not reproduce this format in your response\.\)', '', text)
   return text.strip()
 
-async def ask_gemini_metered(*args, quota_user_id=None, **kwargs):
+async def ask_gemini_metered(*args, **kwargs):
+  """Wrapper around _ask_gemini_metered_inner that always removes the "-# Shittim chest overloaded,
+  retrying..." status message afterwards. Scheduled tasks / daemon wakes don't go through
+  handle_message, so nothing else cleans it up for them."""
+  _msg = kwargs.get("message")
+  _ch = getattr(getattr(_msg, "channel", None), "id", None)
+  try:
+    return await _ask_gemini_metered_inner(*args, **kwargs)
+  finally:
+    if _ch is not None:
+      _om = _overload_status_msgs.pop(_ch, None)
+      if _om is not None:
+        try:
+          await _om.delete()
+        except Exception:
+          pass
+
+async def _ask_gemini_metered_inner(*args, quota_user_id=None, **kwargs):
   """ask_gemini for NON-chat turns (scheduled tasks, daemon wakes) that must still be
   billed to a specific user.
 
