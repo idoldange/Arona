@@ -17,7 +17,7 @@ This skill works in **two steps**:
 
 ## Step 1: Design Philosophy Creation
 
-Before touching code, create a visual philosophy. Name the movement (1-2 words like "Brutalist Joy" or "Chromatic Silence"), then articulate it in 4-6 paragraphs covering:
+Before touching code, create a visual philosophy. Name the movement (1-2 words like "Brutalist Joy" or "Chromatic Silence"), then articulate it in 2-3 tight paragraphs (max ~150 words) covering:
 
 - Space and form
 - Color and material

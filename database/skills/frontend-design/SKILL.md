@@ -17,7 +17,7 @@ Output is a **`.html`** or **`.jsx`** file sent to Discord via `create_files` �
 
 ### Delivery flow
 ```
-1. create_files([{"filename": "page.html", "content": "<full html here>"}])
+1. create_files(files=[{"filename": "page.html", "content": "<full html here>"}])
    → returns [{"file_id": "...", "filename": "page.html"}]
 
 2. send_files(file_refs=["<file_id>"])
@@ -69,7 +69,7 @@ NEVER use purple gradients on white, cookie-cutter card layouts, or fonts that d
 ```
 
 ### For `.jsx`
-React 18 + hooks. Tailwind utility classes pre-loaded. Available: `recharts`, `lucide-react`, `lodash`, `d3`, `mathjs`.
+The preview loads only React 18 + ReactDOM (UMD) and Babel. Define a global `function App()` — **no `export default`, no `import`**. No Tailwind and no extra libraries (recharts/lucide/d3/mathjs are NOT available): use inline styles or a `<style>` block, and plain SVG/CSS for charts and icons.
 
 ---
 
@@ -91,7 +91,7 @@ React 18 + hooks. Tailwind utility classes pre-loaded. Available: `recharts`, `l
 - [ ] Fonts load from Google Fonts CDN — no system fonts
 - [ ] **Single file only** — no separate CSS/JS/component files, everything inline
 - [ ] **HTML**: All styles and scripts inline or from CDN. Self-contained, works from `file://`
-- [ ] **JSX**: All components in one file. Only available libraries. Default export, no required props
+- [ ] **JSX**: All components in one file, global `function App()` (no export/import), React 18 globals only, no Tailwind.
 - [ ] No broken images — use CSS shapes, gradients, or data URIs
 - [ ] Responsive — `viewport` meta tag, fluid widths
 - [ ] Animations feel deliberate, not scattered

@@ -25,9 +25,14 @@ if errorlevel 1 (
 
 
 :: Submodule (commit + push rieng, AI viet commit message) + GPT-SoVITS (HuggingFace). Khong gui Discord o buoc nay;
+
 :: ket qua ghi vao .sync_context.txt de thong bao cua repo chinh nhac luon (chi 1 tin Discord / lan sync).
+
 echo [%date% %time%] Checking submodules and GPT-SoVITS...
+
 python sync_subs.py
+
+
 
 echo [%date% %time%] Checking for Git repository changes...
 
@@ -82,4 +87,5 @@ if %errorlevel% equ 0 if %COMMIT_OK% equ 0 (
     echo [%date% %time%] An error occurred during commit or push!
 )
 if exist .discord_msg.txt del .discord_msg.txt
+
 if exist .sync_context.txt del .sync_context.txt

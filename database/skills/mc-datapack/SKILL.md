@@ -19,10 +19,10 @@ Arona executes all file/code operations inside a Docker container (`arona_worker
 |---|---|
 | **Working dir (container)** | `./` |
 | **Output dir (container)** | `./outputs/` |
-| **Persistent workspace** | `temp=false` |
-| **Temp workspace** | `temp=true` — default |
-| **`temp=false`** | Keep workspace after task; always use for datapacks |
-| **Timeout** | Default 120 s; increase for heavy tasks (`timeout=300`) |
+| **Persistent workspace** | `temp=false` — default |
+| **Temp workspace** | `temp=true` — ephemeral, auto-wiped |
+| **`temp=false`** | Keep workspace after task; use for datapacks |
+| **Timeout** | Default 60 s; increase for heavy tasks (`timeout=300`) |
 | **Rate limit** | 10 executions per user per 60 s |
 
 ## Pack Format Reference
@@ -46,16 +46,20 @@ Use the correct `pack_format` in `pack.mcmeta`. Wrong value = pack won't load.
 | 1.21 – 1.21.1 | 48 |
 | 1.21.2 – 1.21.3 | 57 |
 | 1.21.4 | 61 |
+| 1.21.5 | 71 |
+| 1.21.6 | 80 |
+| 1.21.7 – 1.21.8 | 81 |
+| 1.21.9 – 1.21.10 | 88.0 |
+| 1.21.11 | 94.1 |
+| 26.1 – 26.1.2 | 101.1 |
+| 26.2 | 107.1 |
+| 26.3 | 121.0 |
 
-`pack.mcmeta` also supports `supported_formats` (range or list) for multi-version packs (1.20.2+):
+**Since 1.21.9 (snapshot 25w31a), `pack_format` is replaced by `min_format` + `max_format`** and formats include a minor version (e.g. 88.0, 94.1). Use `pack_format` only for 1.21.8 and older. If the target version is unclear, ask Sensei — do not guess.
+
 ```json
-{
-  "pack": {
-    "pack_format": 61,
-    "supported_formats": [48, 61],
-    "description": "Works on 1.21 – 1.21.4"
-  }
-}
+{ "pack": { "description": "Works on 1.21.9+", "min_format": 88, "max_format": 88 } }
+{ "pack": { "description": "Works on 1.21 – 1.21.4", "pack_format": 61, "supported_formats": [48, 61] } }
 ```
 
 ---
@@ -97,20 +101,7 @@ Use the correct `pack_format` in `pack.mcmeta`. Wrong value = pack won't load.
         │   ├── entity_types/
         │   ├── functions/
         │   └── items/
-        └── worldgen/
-            ├── biome/
-            ├── configured_carver/
-            ├── configured_feature/
-            ├── density_function/
-            ├── flat_level_generator_preset/
-            ├── noise/
-            ├── noise_settings/
-            ├── placed_feature/
-            ├── processor_list/
-            ├── structure/
-            ├── structure_set/
-            ├── template_pool/
-            └── world_preset/
+        └── worldgen/                   ← biome/, configured_feature/, placed_feature/, noise/, structure/, template_pool/, ...
 ```
 
 Only create the subdirectories you actually use. Empty folders are ignored.
@@ -333,69 +324,13 @@ Standalone loot functions usable with `item modify` command.
 
 ### Structures (`.nbt`)
 
-Path: `data/<namespace>/structures/<name>.nbt`
-
-Binary NBT files. Generate them in-game with Structure Blocks (`/give @p structure_block`),
-or create programmatically with libraries like `nbtlib`:
-
-```python
-# Python inside run_code
-import subprocess
-subprocess.run(["pip", "install", "nbtlib", "-q"])
-import nbtlib, os
-
-nbt = nbtlib.Compound({
-    "DataVersion": nbtlib.Int(3953),
-    "size": nbtlib.List[nbtlib.Int]([nbtlib.Int(1), nbtlib.Int(1), nbtlib.Int(1)]),
-    "palette": nbtlib.List[nbtlib.Compound]([
-        nbtlib.Compound({"Name": nbtlib.String("minecraft:stone")})
-    ]),
-    "blocks": nbtlib.List[nbtlib.Compound]([
-        nbtlib.Compound({
-            "pos": nbtlib.List[nbtlib.Int]([nbtlib.Int(0), nbtlib.Int(0), nbtlib.Int(0)]),
-            "state": nbtlib.Int(0)
-        })
-    ]),
-    "entities": nbtlib.List()
-})
-file = nbtlib.File(nbt)
-os.makedirs(f"./<datapack-name>/data/<namespace>/structures", exist_ok=True)
-file.save(f"./<datapack-name>/data/<namespace>/structures/my_structure.nbt")
-```
+Path: `data/<namespace>/structures/<name>.nbt`. Binary NBT — generate in-game with a Structure Block (`/give @p structure_block`) or via `nbtlib` in `run_code` (run `pip install nbtlib` first). `DataVersion` must match the target version or the structure is silently rejected.
 
 ---
 
 ### World Generation (1.18+ — `.json`)
 
-Path: `data/<namespace>/worldgen/<type>/<name>.json`
-
-Biome override example (`data/minecraft/worldgen/biome/plains.json`):
-```json
-{
-  "precipitation": "rain",
-  "temperature": 0.8,
-  "downfall": 0.4,
-  "effects": {
-    "sky_color": 7907327,
-    "fog_color": 12638463,
-    "water_color": 4159204,
-    "water_fog_color": 329011,
-    "grass_color": 9470285,
-    "foliage_color": 10387657,
-    "mood_sound": {
-      "sound": "minecraft:ambient.cave",
-      "tick_delay": 6000,
-      "block_search_extent": 8,
-      "offset": 2.0
-    }
-  },
-  "carvers": {},
-  "features": [],
-  "spawners": {},
-  "spawn_costs": {},
-  "creature_spawn_probability": 0.1
-}
-```
+Path: `data/<namespace>/worldgen/<type>/<name>.json` (biome, configured_feature, placed_feature, noise, structure, template_pool…). Override vanilla by writing to `data/minecraft/worldgen/...`. Biome files need `precipitation`, `temperature`, `downfall`, `effects`, `spawners`, `features`. Keep edits minimal — full worldgen JSON is easy to break; ask Sensei for the target biome if unsure.
 
 ---
 
@@ -404,12 +339,12 @@ Biome override example (`data/minecraft/worldgen/biome/plains.json`):
 ### Step 1 — Generate file structure with Python
 
 ```python
-# run_code(action="run_code", code=<this>, channel_id=<id>, temp=False)
+# run_code(action="run_code", code=<this>, temp=False)
 import os, json
 
 NAMESPACE = "arona"
 PACK_NAME = "my_datapack"
-PACK_FORMAT = 61          # 1.21.4
+PACK_FORMAT = 61          # 1.21.4; for 1.21.9+ use min_format/max_format instead
 OUTPUT_DIR = "./outputs"
 BASE = f"{OUTPUT_DIR}/../{PACK_NAME}"
 
@@ -423,6 +358,7 @@ def write(path, content):
 write(f"{BASE}/pack.mcmeta", {
     "pack": {"pack_format": PACK_FORMAT, "description": "My Arona Datapack"}
 })
+# 1.21.9+: use {"min_format": PACK_FORMAT, "max_format": PACK_FORMAT} instead
 
 # load.json — register on_load function
 write(f"{BASE}/data/minecraft/tags/functions/load.json",
@@ -444,21 +380,20 @@ print("Structure created.")
 
 ### Step 2 — Add components (advancements, recipes, loot tables…)
 
-Write additional `write(...)` calls in the same or subsequent `run_code` calls in the same `channel_id` workspace.
+Write additional `write(...)` calls in the same or subsequent `run_code` calls in the same persistent (temp=false) workspace.
 
 ### Step 3 — Verify structure
 
 ```shell
-# run_shell
-find /app/workdir/<workspace_key>/my_datapack -type f | sort
+# run_code action="run_shell"
+find ./my_datapack -type f | sort
 ```
 
 ### Step 4 — Zip the pack
 
 ```shell
-# run_shell — produces outputs/my_datapack.zip
-cd /app/workdir/<workspace_key> && \
-  zip -r outputs/my_datapack.zip my_datapack/ && \
+# run_code action="run_shell" — produces outputs/my_datapack.zip (auto-sent)
+zip -r outputs/my_datapack.zip my_datapack/ && \
   echo "Done: $(du -sh outputs/my_datapack.zip)"
 ```
 
@@ -472,13 +407,12 @@ Write output file(s) to `OUTPUT_DIR`. The bot automatically uploads every file i
 
 ### Option A — User uploads the zip as attachment
 
-The Discord attachment is automatically saved to the workspace at:
-`/app/workdir/<workspace_key>/<original_filename>`
+Attachments are saved in the persistent (temp=false) workspace root, so
+`<original_filename>` is already in `./`.
 
 ```shell
-# Unzip, then modify
-cd /app/workdir/<workspace_key> && \
-  unzip -o <pack_name>.zip -d <pack_name>_edit/
+# run_code action="run_shell"
+unzip -o <pack_name>.zip -d <pack_name>_edit/
 ```
 
 Then use `run_code` to read/modify files, and re-zip.
@@ -486,17 +420,14 @@ Then use `run_code` to read/modify files, and re-zip.
 ### Option B — Download from URL
 
 ```shell
-curl -L "https://example.com/pack.zip" -o /app/workdir/<workspace_key>/pack.zip && \
-  unzip -o /app/workdir/<workspace_key>/pack.zip \
-    -d /app/workdir/<workspace_key>/pack_edit/
+# run_code action="run_shell"
+curl -L "https://example.com/pack.zip" -o pack.zip && unzip -o pack.zip -d pack_edit/
 ```
 
 ### Re-zip after editing
 
 ```shell
-cd /app/workdir/<workspace_key> && \
-  zip -r outputs/<pack_name>_v2.zip <pack_name>_edit/ && \
-  echo "$(du -sh outputs/<pack_name>_v2.zip)"
+zip -r outputs/<pack_name>_v2.zip <pack_name>_edit/ && echo "$(du -sh outputs/<pack_name>_v2.zip)"
 ```
 
 ---
@@ -504,18 +435,13 @@ cd /app/workdir/<workspace_key> && \
 ## Workspace Management
 
 ```
-# Persist a finished zip to long-term storage (move_file tool)
-move_file(channel_id=<id>, filename="my_datapack.zip", direction="persist")
-
-# Stage a previously persisted pack back into workspace for editing
-move_file(channel_id=<id>, filename="my_datapack.zip", direction="stage")
-
-# Cleanup a workspace when done
-cleanup_files(file_ids=[<workspace_key>])
+# Wipe the persistent sandbox workspace when the datapack is done
+cleanup_sandbox()
 ```
 
-Use `channel_id` consistently for the entire lifecycle of a datapack so all
-steps share the same `/app/workdir/<workspace_key>/` directory.
+`run_code` with `temp=false` (a required arg) keeps a per-channel persistent
+workspace: `./` is the working dir and `OUTPUT_DIR` is the auto-sent output dir.
+There is no `channel_id` argument — never pass one.
 
 ---
 
