@@ -9,6 +9,8 @@ description: "Use this skill whenever Sensei wants to do anything with PDF files
 
 Use **pypdf** (reading/merging/splitting) and **reportlab** (creating new PDFs) via `run_code`. Always write to `OUTPUT_DIR`.
 
+Deeper reference (read-only, mounted in the sandbox): `/app/skills/pdf/REFERENCE.md`. Read it via `run_code` only when the guide below is not enough.
+
 ---
 
 ## Reading & Extracting

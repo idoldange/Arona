@@ -93,6 +93,10 @@ services:
     volumes:
       - ./workdir:/app/workdir
       - ./output:/app/output
+      # Skill reference files (docx/pdf/pptx/mcp-builder refs, templates, scripts).
+      # SKILL.md itself is still read on the host and injected as text; this mount
+      # only makes the sibling reference/ and templates/ files reachable from run_code.
+      - ../database/skills:/app/skills:ro
       - ./executor-entrypoint.sh:/usr/local/bin/executor-entrypoint.sh
       - ./resolv.conf:/etc/resolv.conf:ro
       # neofetch: logo bad_apple. Mount de len ~/.config/neofetch (tmpfs) nen

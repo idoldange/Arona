@@ -23,7 +23,7 @@ Two steps: a short algorithmic philosophy, then code that expresses it. Output =
 ## 3A. Interactive HTML (default)
 Start from the template below literally. Keep: layout, seed controls, Reset / Save PNG, the controls builder in `setup()`. Replace: TITLE/SUBTITLE, the `CTRL` rows (one per parameter; drop color rows if the palette is fixed), `init()`, `draw()`, and your own classes. Static art: call `noLoop()` in `init()` and `redraw()` at its end.
 
-Deliver with `create_files([{philosophy.md}, {artwork.html}])` then `send_files` (preview links auto-appended). Never use `run_code` just to write these text files. Everything inline; only p5.js from the CDN.
+Deliver with `create_files(files=[{filename, content}, ...])` then `send_files` (preview links auto-appended). Never use `run_code` just to write these text files. Everything inline; only p5.js from the CDN.
 
 ## 3B. PNG renders
 Use Python (numpy + Pillow, or matplotlib Agg), not Node. Seed with `np.random.default_rng(seed)`, render at 2x and downsample for anti-aliasing, save to `OUTPUT_DIR` (auto-sent, no `send_files`). Variations: loop over seeds in one run; max 4 images unless asked.

@@ -7,7 +7,7 @@ description: "Use this skill whenever Sensei wants to create, read, edit, or man
 
 ## Overview
 
-Use **python-docx** via `run_code` to create or edit `.docx` files. Always write files to `OUTPUT_DIR` will be sent to Discord automatically. 
+Use **python-docx** via `run_code` to create or edit `.docx` files. Files written to `OUTPUT_DIR` are sent to Discord automatically.
 
 ## Quick Reference
 
@@ -78,7 +78,7 @@ print(f"Saved: {out_path}")
 
 Run with:
 ```
-run_code(action="run_code", code=<above>)
+run_code(action="run_code", code=<above>, temp=False)
 ```
 
 ---
