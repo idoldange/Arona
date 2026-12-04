@@ -5,6 +5,7 @@ tty mode : tmux session (tmux -S /tmp/jobs/<id>/sock), pipe-pane -> out.log, scr
 Logs live in <workdir>/<ws>/jobs/<id>/ so the host reads them by byte offset (one cursor per stream in sqlite).
 Registry: database/daemons.db. Same workspace/uid as run_code(temp=false) for the channel.
 """
+import ast
 import asyncio
 import json
 import os
@@ -65,15 +66,15 @@ DAEMON_TOOLS = [
         "attention (never per line or in a loop) and keep wake_on patterns specific. A program can also print <discord_send files='a.png'>text</discord_send> on stdout to post straight to Discord without waking you. port=true gives $DAEMON_PORT: listen on 127.0.0.1 only; it is reachable only inside the sandbox but by every workspace there, so keep secrets out of it; $DAEMON_SOCK is always a private unix socket path (only this workspace can connect). "
         "Stop daemons you no longer need."),
      "parameters": {"type": "object", "properties": {
-         "shell_cmd": {"type": "string", "description": "Shell command (use this or code)"},
-         "code": {"type": "string", "description": "Python source (use this or shell_cmd)"},
+         "code": {"type": "string", "description": "Payload to run — Python source, a shell command, or JavaScript. ONE field for all."},
+         "lang": {"type": "string", "enum": ["python", "shell", "js"], "description": "REQUIRED. How to run code: python (python3), shell (bash/sh), or js (node)."},
          "name": {"type": "string", "description": "Short label"},
          "tty": {"type": "boolean", "default": False},
          "cols": {"type": "integer", "default": 120}, "rows": {"type": "integer", "default": 30},
          "run_for_seconds": {"type": "integer", "description": "Optional deadline; omit to run until stopped"},
          "wake_on": {"type": "array", "items": {"type": "string"}, "description": "Optional regexes (max 5): wake you when an output line matches"},
          "wake_on_exit": {"type": "boolean", "default": True},
-         "port": {"type": "boolean", "description": "Allocate $DAEMON_PORT (TCP, 127.0.0.1, sandbox-internal)"}}}},
+         "port": {"type": "boolean", "description": "Allocate $DAEMON_PORT (TCP, 127.0.0.1, sandbox-internal)"}}, "required": ["code", "lang"]}},
     {"name": "read_daemon_output", "description": (
         "Read output produced since your last read (stream: stdout|stderr|both, max_chars default 4000, cap 16000). Also "
         "reports state (running/exited/stopped/lost), exit code and uptime. view='screen' (tty only) returns the current "
@@ -112,8 +113,8 @@ VOICE_ACTIONS = {"start": "start_daemon", "read": "read_daemon_output", "send": 
 _VP = {k: v for t in DAEMON_TOOLS for k, v in t["parameters"]["properties"].items()}
 _VOICE_DAEMON_FIELDS = {
     "daemon_id": "ID returned when the task starts.",
-    "shell_cmd": "Command to run.",
-    "code": "Python code to run.",
+    "code": "Python source or shell command to run (one field for both).",
+    "lang": "python, shell (bash), or js (node).",
     "name": "Optional name for the task.",
     "tty": "Set true for an interactive program that needs a terminal.",
     "run_for_seconds": "Optional time limit.",
@@ -126,18 +127,18 @@ _VOICE_DAEMON_PROPERTIES = {
     for key, description in _VOICE_DAEMON_FIELDS.items()
 }
 DAEMON_HELP = (
-    "start: provide code (Python) or shell_cmd; set tty=true for an interactive program. "
+    "start: put the Python/shell/js source in code (set lang); set tty=true for an interactive program. "
     "read: use the daemon_id returned by start; view=screen shows an interactive terminal. "
     "send: provide daemon_id and text or keys. stop: provide daemon_id. "
     "list: find running tasks. status: check one task, or omit daemon_id for all tasks."
 )
 VOICE_SANDBOX_TOOLS = [
     {"name": "run_code", "description": (
-        "Run a short Python script or shell command. Files are kept for future commands unless temp=true. "
+        "Run a short Python script, shell command, or JS script. Files are kept for future commands unless temp=true. "
         "For a long-running or interactive task, use daemon."),
      "parameters": {"type": "object", "properties": {
-         "action": {"type": "string", "enum": ["run_code", "run_shell"]}, "code": {"type": "string"},
-         "shell_cmd": {"type": "string"}, "timeout": {"type": "integer"}, "temp": {"type": "boolean"}}, "required": ["action"]}},
+         "lang": {"type": "string", "enum": ["python", "shell", "js"], "description": "REQUIRED. python (python3), shell (bash/sh), or js (node)."}, "code": {"type": "string", "description": "The program text (Python source, shell command, or JavaScript)."},
+         "timeout": {"type": "integer"}, "temp": {"type": "boolean"}}, "required": ["lang"]}},
     {"name": "daemon", "description": (
         "Start or manage a long-running or interactive task. start returns an ID; use read/send/stop with it, "
         "or list/status to find tasks. Use help for options."),
@@ -327,11 +328,41 @@ class DaemonManager:
 
     async def start(self, channel_id, user_id, a, msg_id=None):
         from utils.docker import rate_limiter, sandbox_user_env
-        cmd = str(a.get("shell_cmd") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-        code = str(a.get("code") or "")
-        if not cmd and not code:
-            return "Error: provide shell_cmd or code."
-        if len(cmd) > 20000 or len(code) > 200000:
+        # ONE payload field for all languages. Legacy shell-named keys still work.
+        legacy_shell = a.get("shell_cmd") or a.get("command") or a.get("cmd")
+        code_key = a.get("code") or a.get("script")
+        raw = str(code_key or legacy_shell or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not raw:
+            return "Error: provide code (Python source, shell command, or JavaScript)."
+        # Explicit lang wins; otherwise auto-detect: treat as Python only if it
+        # parses as Python, looks like a script, and has no shell-only markers.
+        # A bare word like `ls` is a valid Python expression, so ast.parse()
+        # alone is not enough.
+        lang = str(a.get("lang") or a.get("language") or "").strip().lower()
+        is_js = False
+        if lang in ("python", "py", "code", "python3"):
+            is_python = True
+        elif lang in ("js", "javascript", "node", "nodejs"):
+            is_python, is_js = False, True
+        elif lang in ("shell", "sh", "bash", "cmd", "command"):
+            is_python = False
+        elif code_key and not (legacy_shell and not code_key):
+            is_python = False
+            try:
+                ast.parse(raw)
+                shellish = re.search(r"(;\s*(?:do|then|done)\b|\$\{|\$\(|&&|\|\||^#!.*\b(?:ba|z)?sh\b)", raw, re.M)
+                pythonish = ("\n" in raw) or re.search(
+                    r"(?m)^\s*(?:import|from\s+\S+\s+import|def|class|async\s+def|if|for|while|with|try|@)\b"
+                    r"|\b(?:print|sys\.|os\.|subprocess\.)\b", raw)
+                is_python = bool(pythonish) and not shellish
+            except SyntaxError:
+                is_python = False
+        else:
+            is_python = False
+        code = raw if is_python else ""
+        js = raw if is_js else ""
+        cmd = "" if (is_python or is_js) else raw
+        if ((is_python or is_js) and len(raw) > 200000) or (not (is_python or is_js) and len(raw) > 20000):
             return "Error: command/code too long."
         if not rate_limiter.is_allowed(user_id):
             return "Error: Rate limit exceeded. Try again later."
@@ -367,7 +398,10 @@ class DaemonManager:
         p = self._paths(ws, did)
         try:
             os.makedirs(p["host"], exist_ok=True)
-            if code:
+            if js:
+                _w(os.path.join(p["host"], "main.js"), js)
+                cmd = f"node {p['dj']}/main.js"
+            elif code:
                 _w(os.path.join(p["host"], "main.py"), code)
                 cmd = f"python3 -u {p['dj']}/main.py"
             _w(os.path.join(p["host"], "cmd.sh"), cmd + "\n")

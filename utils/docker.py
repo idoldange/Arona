@@ -752,7 +752,7 @@ class AronaDocker:
         _, env = self._desk_context(workspace_key, desk_key)
         return [x for k, v in {**sandbox_user_env(), **(env or {})}.items() for x in ("-e", f"{k}={v}")]
 
-    async def run_code(self, code: str, msg_id: str, filename: str = "exec_code.py", message=None, timeout: int = 120, channel_id: str | None = None, desk_key: str | None = None) -> dict:
+    async def run_code(self, code: str, msg_id: str, filename: str = "exec_code.py", message=None, timeout: int = 120, channel_id: str | None = None, desk_key: str | None = None, language: str = "python") -> dict:
         """Execute a code string in the container.
 
         Workspace key priority: channel_id (if given) > msg_id.
@@ -775,6 +775,8 @@ class AronaDocker:
         docker_cwd = f"{self.docker_workdir_base}/{workspace_key}"
         docker_out = f"{docker_cwd}/outputs"
         docker_view = f"{docker_cwd}/view"
+        language = (language or "python").strip().lower()
+        is_js = language in ("js", "javascript", "node", "nodejs")
         try:
             # Rate limiting per user
             try:
@@ -804,10 +806,13 @@ class AronaDocker:
                 f"    # so you can literally see/hear the content in your next turn.\n"
                 f"    with open(os.path.join(VIEW_DIR, name), 'wb') as f: f.write(data)\n"
             )
-            final_code = setup_code + "\n" + code
+            # The OUTPUT_DIR/VIEW_DIR helpers are Python-only; JS reads env vars.
+            final_code = code if is_js else setup_code + "\n" + code
             
             # Sanitize filename
             safe_filename = self._sanitize_filename(filename)
+            if is_js and safe_filename.lower().endswith(".py"):
+                safe_filename = safe_filename[:-3] + ".js"
 
             # Save code to file to run
             # NOTE: same CRLF fix as run_shell — force LF line endings so the
@@ -832,7 +837,7 @@ class AronaDocker:
                 "-e", "HOME=/home/sandboxuser",
                 self.container,
                 "sh", "-c",
-                f"mkdir -p {docker_out} {docker_view} && cd {docker_cwd} && python3 {safe_filename}"
+                f"mkdir -p {docker_out} {docker_view} && cd {docker_cwd} && {'node' if is_js else 'python3'} {safe_filename}"
             ]
 
             process = await asyncio.create_subprocess_exec(
@@ -847,7 +852,7 @@ class AronaDocker:
                     code_hash = hashlib.sha256((code or "").encode('utf-8', errors='ignore')).hexdigest()[:16]
                 except Exception:
                     code_hash = "-"
-                console.log(f"EXEC | user={author_id or '-'} | msg_id={msg_id} | action=run_code | code_hash={code_hash}")
+                console.log(f"EXEC | user={author_id or '-'} | msg_id={msg_id} | action={'run_js' if is_js else 'run_code'} | code_hash={code_hash}")
 
                 stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=self.timeout)
                 log = (stdout + stderr).decode('utf-8', errors='ignore').strip()

@@ -373,7 +373,7 @@ def _unsupported_attachment_part(att: discord.Attachment, reason: str) -> list[d
             "            print(shape.text)"
         )
     elif ext == '.zip':
-        tool_hint = "run_shell (unzip) or run_code (zipfile)"
+        tool_hint = "run_code with lang=\"shell\" (unzip) or lang=\"python\" (zipfile)"
         read_code = (
             "import zipfile, os\n"
             f"with zipfile.ZipFile('{local_name}', 'r') as z:\n"
@@ -382,14 +382,14 @@ def _unsupported_attachment_part(att: discord.Attachment, reason: str) -> list[d
             "# Files now in extracted/"
         )
     elif ext in ('.tar', '.gz', '.bz2', '.xz', '.tgz'):
-        tool_hint = "run_shell (tar)"
-        read_code = f"# run_shell: tar -xf '{local_name}' -C extracted/"
+        tool_hint = "run_code with lang=\"shell\" (tar)"
+        read_code = f"# lang=\"shell\": tar -xf '{local_name}' -C extracted/"
     elif ext == '.rar':
-        tool_hint = "run_shell (unrar)"
-        read_code = f"# run_shell: unrar x '{local_name}' extracted/"
+        tool_hint = "run_code with lang=\"shell\" (unrar)"
+        read_code = f"# lang=\"shell\": unrar x '{local_name}' extracted/"
     elif ext == '.7z':
-        tool_hint = "run_shell (7z)"
-        read_code = f"# run_shell: 7z x '{local_name}' -o extracted/"
+        tool_hint = "run_code with lang=\"shell\" (7z)"
+        read_code = f"# lang=\"shell\": 7z x '{local_name}' -o extracted/"
     elif ext in ('.sqlite', '.db', '.sqlite3'):
         tool_hint = "run_code (sqlite3)"
         read_code = (
@@ -428,7 +428,7 @@ def _unsupported_attachment_part(att: discord.Attachment, reason: str) -> list[d
             "import pprint; pprint.pprint(data)"
         )
     else:
-        tool_hint = "run_shell or run_code"
+        tool_hint = "run_code with lang=\"shell\" or lang=\"python\""
         read_code = (
             "# Inspect file type first:\n"
             "import subprocess\n"
@@ -441,10 +441,10 @@ def _unsupported_attachment_part(att: discord.Attachment, reason: str) -> list[d
         f"\n"
         f"To access this file, use {tool_hint}:\n"
         f"\n"
-        f"Step 1 — download via run_shell:\n"
+        f"Step 1 — download via run_code (lang=\"shell\"):\n"
         f"  curl -L -o '{local_name}' '{url}'\n"
         f"\n"
-        f"Step 2 — read/process via run_code:\n"
+        f"Step 2 — read/process via run_code (lang=\"python\"):\n"
         f"{read_code}"
     )
     return [

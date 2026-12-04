@@ -52,9 +52,15 @@ def get_function_execution_message(func_name: str, func_args: dict) -> str:
 
     # code sandbox
     elif func_name == "run_code":
-        action = func_args.get("action", "run_code")
-        if action == "run_shell":
+        lang = str(func_args.get("lang") or func_args.get("language") or "").lower()
+        if not lang:
+            action = str(func_args.get("action") or "")
+            lang = "shell" if action in ("run_shell", "shell", "bash", "cmd") else (
+                "js" if action in ("run_js", "js", "javascript", "node") else "python")
+        if lang in ("shell", "sh", "bash", "cmd", "command"):
             return "-# <:run_shell:1484030905503842324> Running shell command..."
+        if lang in ("js", "javascript", "node", "nodejs"):
+            return "-# <:run_code:1484030903297511535> Running JavaScript..."
         return "-# <:run_code:1484030903297511535> Running Python code..."
 
     elif func_name == "view_workspace_file":
@@ -287,7 +293,7 @@ def get_function_execution_message(func_name: str, func_args: dict) -> str:
     # daemon
     elif func_name == "start_daemon":
         name = func_args.get("name", "")
-        cmd = func_args.get("cmd", "")
+        cmd = func_args.get("code") or func_args.get("shell_cmd") or func_args.get("cmd") or ""
         name_tag = f" `{name}`" if name else ""
         cmd_preview = cmd[:30] + ("..." if len(cmd) > 30 else "")
         return f"-# <:schedule:1484030910960767137> Starting daemon{name_tag}: {cmd_preview}..."
@@ -566,7 +572,16 @@ def _done_run_code(args, result, data):
     m = _re.search(r"status:\s*(\w+)", result[:80])
     st = m.group(1).lower() if m else "success"
     if st in ("success", "ok"):
-        return "Command finished" if args.get("action", "run_code") == "run_shell" else "Code finished"
+        lang = str(args.get("lang") or args.get("language") or "").lower()
+        if not lang:
+            a = str(args.get("action") or "")
+            lang = "shell" if a in ("run_shell", "shell", "bash", "cmd") else (
+                "js" if a in ("run_js", "js", "javascript", "node") else "python")
+        if lang in ("shell", "sh", "bash", "cmd", "command"):
+            return "Command finished"
+        if lang in ("js", "javascript", "node", "nodejs"):
+            return "Script finished"
+        return "Code finished"
     if st == "timeout":
         return "Timed out"
     return "Failed"
