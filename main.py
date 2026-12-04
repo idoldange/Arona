@@ -673,24 +673,26 @@ async def _wait_for_inflight_messages():
 
 
 # § CODE EXECUTION  (run_code → docker_runner sandbox)
-async def run_code(code: str = "", action: str = "run_code", shell_cmd: str = "", msg_id: str = None, message=None, filename: str = None, send_output: bool = True, send_code: bool = True, send_logs: bool = False, timeout: int = 60, channel_id: str | None = None, desk_key: str | None = None) -> dict:
+async def run_code(code: str = "", action: str = "run_code", shell_cmd: str = "", msg_id: str = None, message=None, filename: str = None, send_output: bool = True, send_code: bool = True, send_logs: bool = False, timeout: int = 60, channel_id: str | None = None, desk_key: str | None = None, language: str = "python") -> dict:
     """Unified executor for running Python code or shell commands in the sandbox.
 
     Parameters:
-    - action: "run_code" (Python) or "run_shell" (shell command)
-    - code: source code string (used when action == "run_code")
+    - action: legacy selector ("run_code" or "run_shell"); prefer `language`
+    - language: "python" | "js" | "shell"
+    - code: program text (Python, JS, or shell command)
     - shell_cmd: shell command string (used when action == "run_shell")
     - msg_id: optional workspace id (for tracking outputs)
     - channel_id: if provided, workspace is shared per-channel (persists across messages)
     - message: optional Discord message (attachments are automatically downloaded)
     - filename: optional filename for the Python script
-    - send_code: if True, the script file (code.py / command.sh) is included when sending output to Discord
+    - language: "python" | "js" | "shell" (shell == action "run_shell")
+    - send_code: if True, the script file (code.py / code.js / command.sh) is included when sending output to Discord
     - send_logs: if True, logs.txt is included when sending output to Discord
 
     Behavior:
     - Runs the selected action in the container
     - OUTPUT_DIR env var is set to workdir/<channel_id>/outputs (or <msg_id> if channel_id not given)
-    - Saves `logs.txt` and an appropriate script file (`code.py` or `command.sh`) in the output dir
+    - Saves `logs.txt` and an appropriate script file (`code.py`, `code.js` or `command.sh`) in the output dir
     - If the incoming `message` contains attachments, the bot downloads and saves them to the workspace
     - Returns execution result dict with status, log, files, and output artifacts
 
@@ -707,7 +709,14 @@ async def run_code(code: str = "", action: str = "run_code", shell_cmd: str = ""
 
         # Execute action. If no command/code was supplied, skip execution but
         # still emit the script/log files so Discord gets a visible placeholder.
-        is_shell = action == "run_shell"
+        language = (language or "python").strip().lower()
+        is_js = False
+        if action == "run_shell" or language in ("shell", "sh", "bash"):
+            is_shell, language = True, "shell"
+        elif language in ("js", "javascript", "node", "nodejs"):
+            is_shell, is_js, language = False, True, "js"
+        else:
+            is_shell, language = False, "python"
         raw_content = shell_cmd if is_shell else code
         command_missing = not (raw_content or "").strip()
         if command_missing:
@@ -716,7 +725,7 @@ async def run_code(code: str = "", action: str = "run_code", shell_cmd: str = ""
             res = await docker_runner.run_shell(shell_cmd or "", msg_id, message=docker_message, timeout=timeout, channel_id=channel_id, desk_key=desk_key)
         else:
             # default: run_code
-            res = await docker_runner.run_code(code or "", msg_id, filename=filename or "exec_code.py", message=docker_message, timeout=timeout, channel_id=channel_id, desk_key=desk_key)
+            res = await docker_runner.run_code(code or "", msg_id, filename=filename or ("exec_code.js" if is_js else "exec_code.py"), message=docker_message, timeout=timeout, channel_id=channel_id, desk_key=desk_key, language=language)
 
         # Ensure output directory exists under the per-channel workspace: ./workdir/{channel_id}/outputs
         workspace_key = docker_runner._sanitize_msg_id(str(channel_id)) if channel_id else (res.get('msg_id') or msg_id)
@@ -735,12 +744,12 @@ async def run_code(code: str = "", action: str = "run_code", shell_cmd: str = ""
             console.log(f"Failed to write logs to {logs_path}: {e}", "WARN")
 
         # Save script file: specified filename for Python, command.sh for shell
-        if action == "run_shell":
+        if is_shell:
             script_filename = "command.sh"
             script_content = shell_cmd or ''
         else:
-            script_filename = filename if filename else "code.py"
-            script_content = re.sub(r'^```(python)?|```$', '', res.get('code') or code or '', flags=re.MULTILINE).strip()
+            script_filename = filename if filename else ("code.js" if is_js else "code.py")
+            script_content = re.sub(r'^```(python|js|javascript)?|```$', '', res.get('code') or code or '', flags=re.MULTILINE).strip()
 
         script_path = os.path.join(out_dir, script_filename)
         if not script_content.strip():
@@ -2681,14 +2690,31 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
     
     
     elif function_name == "run_code":
-      # Unified executor callable by Gemini. Use args.action to pick 'run_code' (python) or 'run_shell' (shell).
-      action = args.get("action", "run_code")
-      # Normalize action aliases — model sometimes hallucinates the parameter name
-      # "shell_cmd" as the action value instead of the valid enum "run_shell".
-      if action in ("shell_cmd", "shell", "bash", "cmd", "run_cmd"):
-          action = "run_shell"
-      code = args.get("code") or args.get("script") or ""
-      shell_cmd = args.get("shell_cmd") or ""
+      # Legacy `action` is still accepted; `lang` is the current selector.
+      action = str(args.get("action") or "").strip().lower()
+      # ONE payload field, `code`, for every language; `lang` (required)
+      # selects python | shell | js. Legacy `action` and shell-ish key names
+      # are still accepted so older callers keep working.
+      lang = str(args.get("lang") or args.get("language") or "").strip().lower()
+      if action in ("run_shell", "shell_cmd", "shell", "bash", "cmd", "run_cmd"):
+          lang = "shell"
+      elif action in ("run_js", "run_javascript", "javascript", "js", "node"):
+          lang = "js"
+      if lang in ("js", "javascript", "node", "nodejs"):
+          lang = "js"
+      elif lang in ("shell", "sh", "bash", "cmd", "command", "run_shell"):
+          lang = "shell"
+      else:
+          lang = "python"
+      raw_code = args.get("code") or args.get("script")
+      raw_shell = (args.get("shell_cmd") or args.get("command")
+                   or args.get("cmd") or args.get("shell"))
+      # No explicit lang/action but the payload arrived through a shell-named
+      # key -> treat it as a shell command.
+      if raw_shell and not raw_code and not (args.get("lang") or args.get("language")):
+          lang = "shell"
+      code = raw_code or raw_shell or ""
+      shell_cmd = code
       send_output = True
       send_code = True
       send_logs = True
@@ -2699,7 +2725,7 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
       channel_id = str(message.channel.id) if message else None
       # temp=True → use msg_id (ephemeral, auto-cleanup); temp=False → use channel_id (persistent)
       effective_channel_id = None if temp else channel_id
-      console.log(f"Executing run_code via Gemini (action={action}, msg_id={msg_id}, temp={temp})", "INFO")
+      console.log(f"Executing run_code via Gemini (lang={lang}, msg_id={msg_id}, temp={temp})", "INFO")
 
       # If the incoming message contains attachments (first function turn), pass it to the runner so attachments are downloaded
       message_for_run = message if getattr(message, 'attachments', None) else None
@@ -2713,10 +2739,10 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
         #    if match:
         #        user_specified_filename = match.group(1)
 
-        if action == "run_shell":
-          res = await run_code(code="", action="run_shell", shell_cmd=shell_cmd, msg_id=msg_id, message=message_for_run, send_code=send_code, send_logs=send_logs, timeout=timeout, channel_id=effective_channel_id, desk_key=channel_id)
+        if lang == "shell":
+          res = await run_code(code="", action="run_shell", shell_cmd=shell_cmd, msg_id=msg_id, message=message_for_run, send_code=send_code, send_logs=send_logs, timeout=timeout, channel_id=effective_channel_id, desk_key=channel_id, language="shell")
         else:
-          res = await run_code(code=code, action="run_code", shell_cmd="", msg_id=msg_id, message=message_for_run, filename=user_specified_filename, send_code=send_code, send_logs=send_logs, timeout=timeout, channel_id=effective_channel_id, desk_key=channel_id)
+          res = await run_code(code=code, action="run_code", shell_cmd="", msg_id=msg_id, message=message_for_run, filename=user_specified_filename, send_code=send_code, send_logs=send_logs, timeout=timeout, channel_id=effective_channel_id, desk_key=channel_id, language=lang)
         
         # Prepare response: return log as main text, and check for output files.
         workspace_key = docker_runner._sanitize_msg_id(effective_channel_id) if effective_channel_id else (res.get('msg_id') or msg_id)
@@ -2798,7 +2824,7 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
       
       
     elif function_name == "run_shell":
-      result = "Error: run_shell is deprecated, use run_code with action=run_shell instead.\n"
+      result = "Error: run_shell is deprecated, use run_code with lang=\"shell\" instead.\n"
       return result
 
 
@@ -7091,7 +7117,7 @@ async def send_and_cleanup_code_outputs(message: discord.Message, msg_id: str, s
     """
     Sends files generated by a code execution, then cleans up the resources.
     This function is designed to be called as a fire-and-forget task.
-    - send_code: include script files (*.py / *.sh) in Discord upload
+    - send_code: include script files (*.py / *.js / *.sh) in Discord upload
     - send_logs: include logs.txt in Discord upload
     - thought_sig: thoughtSignature of the model turn that made this call (if any) —
       stamped onto the first "-# Code Execution Output" message sent, so history
@@ -7113,7 +7139,7 @@ async def send_and_cleanup_code_outputs(message: discord.Message, msg_id: str, s
                 continue
             if filename == "logs.txt" and not send_logs:
                 continue
-            if (filename.endswith(".py") or filename.endswith(".sh")) and not send_code:
+            if filename.endswith((".py", ".sh", ".js", ".mjs", ".cjs")) and not send_code:
                 continue
             output_files.append({
                     "filename": filename,
@@ -8140,11 +8166,11 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
             return None
           if role == "model" and msg.content.startswith("-# Code Execution Output"):
             # Reconstruct the real functionCall/functionResponse turn pair from the
-            # attached script (code.py / command.sh) and logs.txt instead of faking it
+            # attached script (code.py / code.js / command.sh) and logs.txt instead of faking it
             # as plain text — this is what Gemini actually saw/produced at the time.
             try:
               script_content = None
-              script_action = "run_code"
+              script_lang = "python"
               log_content = None
               extra_atts = []
               for att in msg.attachments:
@@ -8159,13 +8185,19 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
                     script_content = (await att.read()).decode("utf-8", errors="ignore")
                   except Exception:
                     script_content = None
-                  script_action = "run_shell"
+                  script_lang = "shell"
                 elif fname.endswith(".py"):
                   try:
                     script_content = (await att.read()).decode("utf-8", errors="ignore")
                   except Exception:
                     script_content = None
-                  script_action = "run_code"
+                  script_lang = "python"
+                elif fname.endswith((".js", ".mjs", ".cjs")):
+                  try:
+                    script_content = (await att.read()).decode("utf-8", errors="ignore")
+                  except Exception:
+                    script_content = None
+                  script_lang = "js"
                 else:
                   extra_atts.append(att)
 
@@ -8176,11 +8208,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
               # pair, so fall back to the plain-text note instead of guessing.
               _call_sig = _sig_cache.get(msg.id)
               if script_content is not None and _call_sig:
-                func_args = (
-                  {"action": "run_shell", "shell_cmd": script_content}
-                  if script_action == "run_shell"
-                  else {"action": "run_code", "code": script_content}
-                )
+                func_args = {"lang": script_lang, "code": script_content}
                 call_part = {
                   "functionCall": {"name": "run_code", "args": func_args},
                   "thoughtSignature": _call_sig,
