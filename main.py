@@ -981,7 +981,7 @@ class InteractionChannelProxy:
         if self._real is not None:
             try:
                 return await self._real.send(*args, **kwargs)
-            except discord.Forbidden:
+            except (discord.Forbidden, discord.NotFound):
                 pass
         # Followups can't reference/reply to a message the way channel.send() can.
         kwargs.pop("reference", None)
@@ -1008,6 +1008,7 @@ class InteractionChannelProxy:
     attachment10="Attachment 10",
 )
 @discord.app_commands.allowed_installs(guilds=False, users=True)
+@discord.app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 async def slash_arona(
     interaction: discord.Interaction,
     prompt: str,
