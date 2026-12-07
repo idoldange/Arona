@@ -359,3 +359,7 @@ authorized_keys*
 id_ed25519*
 id_rsa*
 .sync_context.txt
+
+# Compiled Java
+*.class
+

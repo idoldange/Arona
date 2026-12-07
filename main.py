@@ -5738,7 +5738,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
 
               return {"error": "400", "details": last_error_detail}
             if resp.status == 403:
-              # check for msg "message": "Permission denied: Consumer 'api_key:REDACTED_GOOGLE_API_KEY' has been suspended.",
+              # check for msg "message": "Permission denied: Consumer 'api_key:<REDACTED>' has been suspended.",
               # if true, the remove the key from .env file and the list
               #use regrex, not just if ... in
               if re.search(r"Permission denied: Consumer 'api_key:[^']+' has been suspended", body_text):
