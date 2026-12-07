@@ -327,7 +327,8 @@ activity/openutau/
 activity/*.log
 activity/web/
 activity/saves/
-games/assets/engine/stockfish.exe
+# Stockfish engine (source + binary): tai rieng, khong commit
+games/assets/engine/
 ffmpeg.exe
 ffprobe.exe
 activity/asset-cache/
