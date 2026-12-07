@@ -157,6 +157,24 @@ class AffectionView(discord.ui.View):
                 ephemeral=True,
             )
 
+    @discord.ui.button(label="Timeline", emoji="🕰️", style=discord.ButtonStyle.secondary)
+    async def show_timeline(self, interaction: discord.Interaction, button: discord.ui.Button):
+        # Ephemeral Memory Lane page; whoever clicks sees only their own timeline.
+        from utils import timeline as _timeline
+        from utils import discord_ui_timeline as _tl_ui
+        try:
+            await _timeline.ensure_seeded(interaction.user.id)
+            embed, page, total = await _tl_ui.get_page(interaction.user, 0)
+        except Exception:
+            await interaction.response.send_message(_tl_ui.TEXT_LOAD_FAILED, ephemeral=True)
+            return
+        _tl_view = _tl_ui.TimelineView(interaction.user.id, page, total)
+        _tl_view.message = await interaction.response.send_message(
+            embed=embed,
+            view=_tl_view,
+            ephemeral=True,
+        )
+
     async def on_timeout(self):
         for item in self.children:
             item.disabled = True

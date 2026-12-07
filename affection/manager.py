@@ -178,7 +178,19 @@ class AffectionManager:
                 raw = bond_matches[-1].group("v").replace("—", "-").replace("–", "-").replace(" ", "")
                 try:
                     if _first_time(turn_id, "bond", raw, now):
+                        _rank_before = _bond.rank_name(_bond.get(uid))
                         _bond.adjust(uid, float(raw))
+                        _rank_after = _bond.rank_name(_bond.get(uid))
+                        if _rank_after != _rank_before:
+                            try:
+                                from utils import timeline as _timeline
+                                _timeline.spawn(_timeline.add_moment(
+                                    uid, "rank_up",
+                                    f"Bond rank up: {_rank_after}",
+                                    dedupe_key=f"rank_up:{_rank_after}",
+                                ))
+                            except Exception:
+                                pass
                 except (ValueError, TypeError):
                     pass
             text = _BOND_TAG_RE.sub("", text)
@@ -228,13 +240,36 @@ class AffectionManager:
         _mood.wake()
         was_sleeping = _mood.just_woke()
         _mood.touch_user(user_id)
+        was_known = _bond.is_known_user(user_id)
         _bond.touch(user_id)  # activity clock + any pending idle decay
 
         b = _bond.get(user_id)
+        rank_before = _bond.rank_name(b)
         console.log(f"[bond] on_interaction() after get(): bond={b:.2f}", "DEBUG")
         current_mood = _mood.get_for(user_id)   # how she feels toward THIS user scales the exp
         exp = _bond.exp_for_message(b, mood=current_mood, mood_delta=mood_delta) * _relation.exp_mult(user_id)
         b = _bond.add_and_get(user_id, exp)  # fire and forget - shutdown waits for all tasks
+
+        # Memory Lane: first meeting + rank milestones (fire-and-forget, never blocks the reply)
+        try:
+            from utils import timeline as _timeline
+            if not was_known:
+                _timeline.spawn(_timeline.add_moment(
+                    user_id, "meet",
+                    _timeline.TEXTS["meet_title"],
+                    body=_timeline.TEXTS["meet_body"],
+                    dedupe_key="seed:meet",
+                ))
+            else:
+                rank_after = _bond.rank_name(b)
+                if rank_after != rank_before:
+                    _timeline.spawn(_timeline.add_moment(
+                        user_id, "rank_up",
+                        f"Bond rank up: {rank_after}",
+                        dedupe_key=f"rank_up:{rank_after}",
+                    ))
+        except Exception as e:
+            console.log(f"[timeline] on_interaction hook skipped: {e}", "WARN")
 
         if mood_delta != 0.0:
             _mood.nudge(mood_delta)

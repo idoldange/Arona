@@ -170,6 +170,8 @@ from utils.tool_status import get_function_execution_message, get_function_done_
 from utils.tool_schemas import get_gemini_tools, validate_tool_args
 from utils.presence_tracker import PresenceTracker, PresenceTrackerDatabase
 from utils import tool_groups
+from utils import timeline
+from utils import discord_ui_timeline
 from utils.discord_ui import AskUserModal, MalformedRetryView, AskUserView
 from utils.discord_ui_chess import ChessBoardView, ChessChallengeView, remember_board_message, restore_board_views
 from utils.text_utils import split_message, time_utc, is_japanese
@@ -2935,6 +2937,15 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
           if _rel_err:
             return _rel_err
           _special.invalidate(user_id)
+          try:
+            _tl_label = _special.parse(content)[0]
+            timeline.spawn(timeline.add_moment(
+              user_id, "special",
+              f"Special relationship: {_tl_label}",
+              dedupe_key=f"special:{_tl_label}",
+            ))
+          except Exception:
+            pass
         return memory.edit(user_id, key, content)
       if action == "add":
         key = args.get("key", "")
@@ -2947,6 +2958,15 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
           if _rel_err:
             return _rel_err
           _special.invalidate(user_id)
+          try:
+            _tl_label = _special.parse(content)[0]
+            timeline.spawn(timeline.add_moment(
+              user_id, "special",
+              f"Special relationship: {_tl_label}",
+              dedupe_key=f"special:{_tl_label}",
+            ))
+          except Exception:
+            pass
         return memory.add(user_id, key, content)
       if action == "delete":
         key = args.get("key", "")
@@ -2958,6 +2978,68 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
     
     
     
+    elif function_name in ("remember_moment", "recall_moment", "forget_moment"):
+      uid, _tl_err = _saved_info_target(args, message)
+      if _tl_err:
+        return _tl_err
+
+      if function_name == "remember_moment":
+        title = str(args.get("title") or "").strip()
+        if not title:
+          return "Error: title is required."
+        if len(title) > 80:
+          return "Error: title must be 80 characters or fewer."
+        body = str(args.get("body") or "").strip() or None
+        if body and len(body) > 500:
+          return "Error: body must be 500 characters or fewer."
+        kind = str(args.get("kind") or "manual").lower()
+        moment_id = await timeline.add_moment(
+          uid, kind, title, body=body,
+          guild_id=getattr(getattr(message, "guild", None), "id", None),
+          source_msg_id=getattr(message, "id", None),
+        )
+        if moment_id is None:
+          return "Error: I couldn't save that moment."
+        return json.dumps({"id": moment_id, "title": title, "kind": kind}, ensure_ascii=False)
+
+      if function_name == "recall_moment":
+        query = str(args.get("query") or "").strip().lower()
+        try:
+          limit = max(1, min(int(args.get("limit") or 5), 20))
+        except (TypeError, ValueError):
+          limit = 5
+        await timeline.ensure_seeded(uid)
+        moments = await timeline.get_moments(uid, limit=300, offset=0)
+        if query:
+          moments = [
+            m for m in moments
+            if query in (m["title"] or "").lower() or query in (m["body"] or "").lower()
+          ]
+        moments = moments[:limit]
+        payload = {
+          "count": len(moments),
+          "moments": [
+            {
+              "id": m["id"],
+              "date": timeline.format_date(m["created_at"]),
+              "kind": m["kind"],
+              "title": m["title"],
+              "body": m["body"],
+            }
+            for m in moments
+          ],
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+      # forget_moment
+      try:
+        moment_id = int(args.get("id"))
+      except (TypeError, ValueError):
+        return "Error: a numeric moment id is required."
+      if not await timeline.delete_moment(uid, moment_id):
+        return "Error: I couldn't find that memory in your timeline."
+      return json.dumps({"deleted": True, "id": moment_id})
+
     elif function_name == "fetch_history":
       action = args.get("action")
       limit = args.get("limit")
@@ -9049,6 +9131,7 @@ async def on_message(message):
       "- `!arona removekey <index>`: Remove a key by its index from `!arona listkeys`\n"
       "- `!arona quota`: Check your remaining daily messages\n"
       "- `!arona affection`: Show your bond rank and Arona's current mood\n"
+      "- `!arona timeline`: Browse your memories with Arona\n"
       "- `!arona chess start [elo] [white|black]` / `!arona chess challenge @user [white|black]`: Play chess vs the engine or PvP — `!arona chess move <move>` to play, or `!arona chess board` for a click-to-move button board\n"
       "- `!arona voice join/leave`: Force Arona to join your voice channel (or the voice channel whose chat you're typing in) / kick her out if she hangs (you must be in the same voice channel to make her leave)\n"
       "- `!arona tts <text>`: Have Arona speak the text out loud as an audio file — pitch control via `↑` / `↓` (e.g. `そ↑う` to raise the pitch, `あ↓あ` to lower it), Japanese by default — use `[lang=en]`, `[lang=ko]`... to switch language mid-text (see `!arona tts` for the list)\n"
@@ -9354,6 +9437,59 @@ async def on_message(message):
     view.message = await message.channel.send(embed=build_bond_embed(message.author, is_dm=message.guild is None), view=view)
     return
 
+  # !arona timeline [page|clear] — Memory Lane (prefix only)
+  _tl_text = message.content.strip()
+  if _tl_text.lower() == "!arona timeline" or _tl_text.lower().startswith("!arona timeline "):
+    console.log(f"User {message.author.display_name} used !arona timeline", "INFO")
+    _tl_arg = _tl_text[len("!arona timeline"):].strip()
+
+    try:
+      await timeline.ensure_seeded(message.author.id)
+    except Exception as e:
+      console.log(f"[timeline] seed failed: {e}", "WARN")
+
+    if _tl_arg.lower() == "clear":
+      _tl_count = await timeline.count_moments(message.author.id)
+      if _tl_count == 0:
+        await send_with_retry(message.channel, discord_ui_timeline.TEXT_NOTHING_TO_CLEAR)
+        return
+      _tl_embed = discord.Embed(
+        title=discord_ui_timeline.TEXT_CLEAR_TITLE,
+        description=discord_ui_timeline.TEXT_CLEAR_BODY.format(n=_tl_count),
+        color=discord.Color.red(),
+      )
+      await send_with_retry(
+        message.channel,
+        embed=_tl_embed,
+        view=discord_ui_timeline.ClearConfirmView(message.author.id),
+      )
+      return
+
+    if _tl_arg:
+      if not _tl_arg.isdigit():
+        await send_with_retry(message.channel, discord_ui_timeline.TEXT_USAGE)
+        return
+      _tl_requested = int(_tl_arg) - 1
+    else:
+      _tl_requested = 0
+
+    try:
+      _tl_embed, _tl_page, _tl_total = await discord_ui_timeline.get_page(message.author, _tl_requested)
+    except Exception as e:
+      console.log(f"[timeline] render failed: {e}", "WARN")
+      await send_with_retry(message.channel, discord_ui_timeline.TEXT_LOAD_FAILED)
+      return
+
+    if _tl_page != _tl_requested:
+      await send_with_retry(
+        message.channel, discord_ui_timeline.TEXT_BAD_PAGE.format(total=_tl_total)
+      )
+      return
+
+    _tl_view = discord_ui_timeline.TimelineView(message.author.id, _tl_page, _tl_total)
+    _tl_view.message = await send_with_retry(message.channel, embed=_tl_embed, view=_tl_view)
+    return
+
   if message.content.lower() == "!arona quota":
     console.log(f"User {message.author.display_name} used !arona quota", "INFO")
     _uid = resolve_id(message.author.id)
@@ -9410,6 +9546,11 @@ async def on_message(message):
     except Exception as e:
       bank_result = {"rows_deleted": 0, "vectors_deleted": 0}
       console.log(f"[forgetme] message wipe failed for {user_id}: {e}", "ERROR")
+    try:
+      _tl_deleted = await timeline.clear_moments(user_id)
+    except Exception as e:
+      _tl_deleted = 0
+      console.log(f"[forgetme] timeline wipe failed for {user_id}: {e}", "ERROR")
     delete_key(message.author.id)
     apikeys.delete_all(resolve_id(message.author.id))
     # Also drop any in-memory BYOK state we're holding on this user (remembered key
@@ -9425,6 +9566,7 @@ async def on_message(message):
       "Your data has been wiped:\n"
       f"• Saved info entries deleted: {si_deleted}\n"
       f"• Messages deleted: {bank_result['rows_deleted']} (vectors: {bank_result['vectors_deleted']})\n"
+      f"• Timeline moments deleted: {_tl_deleted}\n"
       "• Account key removed.\n\n"
       "Arona no longer has any stored information about you."
     )
@@ -10596,6 +10738,10 @@ async def main():
     console.log(f"Failed to preload chess assets: {e}", "WARN")
   await affection.initialize()
   asyncio.create_task(affection.start())
+  try:
+    await timeline.initialize()
+  except Exception as e:
+    console.log(f"Timeline DB failed to load: {e}", "ERROR")
   try:
     await bank.initialize()
     console.log("Message Database loaded")

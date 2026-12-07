@@ -353,6 +353,7 @@ VECTOR_DB_PATH     = os.path.join(DB_DIR, "vector_db")             # Persistent 
 AFFECTION_DB_PATH  = os.path.join(DB_DIR, "affection.db")          # Mood and bond data
 BYOK_DB_PATH       = os.path.join(DB_DIR, "apikeys.db")            # User's own API keys and usage data
 PRESENCES_DB_PATH  = os.path.join(DB_DIR, "presences_tracker.db")  # Discord presence tracker records/history
+TIMELINE_DB_PATH   = os.path.join(DB_DIR, "timeline.db")          # Memory Lane: per-user relationship moments
 
 
 # ── Vector Database ──────────────────────────────────────────

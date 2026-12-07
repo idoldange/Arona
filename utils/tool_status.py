@@ -149,6 +149,21 @@ def get_function_execution_message(func_name: str, func_args: dict) -> str:
         label = f" `{doc_id[:8]}...`" if doc_id else ""
         return f"-# <:rag:1484030895441711284> Deleting memory{label}..."
 
+    # timeline / memory lane
+    elif func_name == "remember_moment":
+        title = str(func_args.get("title") or "").strip()
+        label = f": '{title[:40]}'" if title else ""
+        return f"-# <:rag:1484030895441711284> Saving a memory{label}..."
+
+    elif func_name == "recall_moment":
+        query = str(func_args.get("query") or "").strip()
+        if query:
+            return f"-# <:rag:1484030895441711284> Looking back at memories for '{query}'..."
+        return "-# <:rag:1484030895441711284> Looking back at your memories..."
+
+    elif func_name == "forget_moment":
+        return "-# <:rag:1484030895441711284> Letting go of a memory..."
+
     elif func_name == "channel_memory":
         action = func_args.get("action", "get")
         if action == "get":
@@ -502,6 +517,8 @@ _DONE_STATIC = {
     "read_skills": "Skills loaded",
     "rag_save": "Saved",
     "rag_delete": "Deleted",
+    "remember_moment": "Remembered",
+    "forget_moment": "Forgotten",
     "load_more_context": "Loaded",
     "make_chess_move": "Moved",
     "promote_pawn": "Promoted",
@@ -738,7 +755,18 @@ _GITHUB_DONE = {
 }
 
 
+def _done_recall_moment(args, result, data):
+    if isinstance(data, dict):
+        moments = data.get("moments") or []
+        n = data.get("count", len(moments))
+        if not n:
+            return "No memories yet"
+        return "Found 1 memory" if n == 1 else f"Found {n} memories"
+    return None
+
+
 _DONE_OVERRIDES = {
+    "recall_moment": _done_recall_moment,
     "web_search": _done_web_search,
     "web_fetch": _done_web_fetch,
     "run_code": _done_run_code,

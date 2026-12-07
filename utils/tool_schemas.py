@@ -17,6 +17,7 @@ GROUP_DESCRIPTIONS = {
     "blue_archive": "Blue Archive tools. Includes: gacha_tracker and student_birthday. Use gacha_tracker to record Sensei's pull counts when they share them with you. Note: student_birthday is for looking up Blue Archive student birthdays by date, or check if someone has a birthday today. If you want to look up birthdays by name, use 'schaledb_query' instead.",
     "media": "Look up images, videos, and audio (includes: reverse_image_search, youtube, song_recognition, summarize_channel).",
     "todo": "Per-channel task list (includes: todo).",
+    "timeline": "Memory Lane: the shared timeline of moments between Sensei and Arona (includes: remember_moment, recall_moment, forget_moment).",
     "daemon": DAEMON_GROUP_DESC,
     "migration": "Discord account migration and linking (includes: get_migration_key, reset_migration_key, link_account, unlink_account). Note: this is for linking Discord accounts so they can share the same data, such as chat history and saved information in Arona's database. It is not for linking game accounts or other external accounts.",
 }
@@ -83,6 +84,12 @@ def _build_groups(turn_info: str) -> dict[str, list[dict]]:
             {"name": "todo", "description": "Per-channel task list. NEVER echo content — embed renders automatically. action: create (needs content=[list of items]), done (needs content=[items to mark done]), edit (needs old_content + new_content to rename one item).", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "done", "edit"]}, "content": {"type": "array", "items": {"type": "string"}, "description": "For create: list of task strings. For done: list of task strings to mark complete."}, "old_content": {"type": "string", "description": "For edit: exact text of item to replace."}, "new_content": {"type": "string", "description": "For edit: new text to replace it with."}}, "required": ["action"]}},
         ],
 
+        "timeline": [
+            {"name": "remember_moment", "description": "Save a moment to your shared timeline with Sensei. Use only for genuinely memorable things: a promise, a first, a milestone, a heartfelt line. title <= 80 chars, body <= 500 chars. Do NOT save routine small talk.", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "body": {"type": "string"}, "kind": {"type": "string", "enum": ["quote", "manual", "gacha", "chess"], "default": "manual"}, "user_id": {"type": "string", "description": "Voice calls only: Discord ID of the participant. Text chat ignores it."}}, "required": ["title"]}},
+            {"name": "recall_moment", "description": "Read moments from your shared timeline with Sensei. Call before saying you don't remember a past event. Optional query filters by title/body keyword.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "default": 5}, "user_id": {"type": "string", "description": "Voice calls only: Discord ID of the participant. Text chat ignores it."}}, "required": []}},
+            {"name": "forget_moment", "description": "Delete one moment from the timeline by id (ids are returned by recall_moment). Only when Sensei explicitly asks to forget it. Permanent.", "parameters": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
+        ],
+
         "migration": [
             {"name": "get_migration_key", "description": "Show Sensei their migration key via a private 'Click to reveal' embed — key never appears in chat. WHEN TO USE: Sensei wants to link a NEW account to THIS account (this is the OLD/source account). Workflow: (1) Call this on the OLD account to get the key. (2) On the NEW account, call link_account with this account's Discord ID + that key. Guide Sensei through both steps if they ask about migration. Never state, guess, or repeat any key or ID yourself.", "parameters": {"type": "object", "properties": {}}},
             {"name": "reset_migration_key", "description": "Send a confirmation embed to reset Sensei's migration key. The old key is invalidated immediately — any pending link_account attempt using it will fail. Use only when Sensei explicitly asks to reset/regenerate their key (e.g. key was leaked or lost). After reset, Sensei must call get_migration_key again to retrieve the new key before linking. Never state the old or new key value yourself.", "parameters": {"type": "object", "properties": {}}},
@@ -95,6 +102,12 @@ def _build_groups(turn_info: str) -> dict[str, list[dict]]:
 
 # group_name -> list of tool dicts, built once at import time (no message-specific content here, so no need to rebuild per-call). chess tools embed turn_info but that's regenerated separately in get_gemini_tools below for freshness.
 TOOL_GROUPS: dict[str, list[dict]] = _build_groups(turn_info="")
+
+# Voice sessions have no per-channel TTL, so Memory Lane tools are declared directly.
+# Destructive forget_moment is text-only.
+VOICE_TIMELINE_TOOLS = [
+    t for t in TOOL_GROUPS.get("timeline", []) if t.get("name") != "forget_moment"
+]
 
 
 def _group_meta_tools() -> list[dict]:
@@ -131,6 +144,8 @@ _VOICE_DESCRIPTIONS = {
     "leave_voice": "Leave this voice chat. Optionally send a goodbye message to the text channel.",
     "send_text_message": "Send a message to the associated text channel.",
     "escalate": "Use for unusually complex questions; choose medium or high.",
+    "remember_moment": "Save a meaningful moment to your timeline with this person. title <= 80 chars. Skip small talk.",
+    "recall_moment": "Read back saved moments with this person. Optional query keyword.",
 }
 
 
@@ -278,6 +293,7 @@ def get_gemini_tools(
         always_on = _build_groups(turn_info="")  # no live channel turn_info available in voice
         for group_name in VOICE_ALWAYS_ON_GROUPS:
             tools += always_on.get(group_name, [])
+        tools += VOICE_TIMELINE_TOOLS       # Memory Lane: remember/recall (no forget)
         tools += list(VOICE_SANDBOX_TOOLS)  # slim run_code + daemon dispatcher
         try:
             import config as _cfg

@@ -214,6 +214,15 @@ async def link_account(
         except Exception as e:
             merge_notes.append(f"message merge failed: {e}")
 
+    # timeline merge (new_id -> root)
+    try:
+        from utils import timeline as _timeline
+        tl_stats = await _timeline.merge_into(new_id, root_id)
+        if tl_stats["moved"]:
+            merge_notes.append(f"{tl_stats['moved']} timeline moment(s) merged")
+    except Exception as e:
+        merge_notes.append(f"timeline merge failed: {e}")
+
     # impression merge
     if memory is not None and ask_gemini_fn is not None:
         from utils.impression import get_impression, _save_impression, merge_impressions
@@ -293,6 +302,14 @@ async def unlink_account(
         except Exception as e:
             bank_result = f"message history copy failed: {e}"
 
+    # timeline copy (root -> user_id, non-destructive)
+    try:
+        from utils import timeline as _timeline
+        tl_stats = await _timeline.copy_into(root_id, user_id)
+    except Exception as e:
+        tl_stats = {"copied": 0}
+        console.log(f"[migration] timeline copy failed {root_id}->{user_id}: {e}", "WARN")
+
     # remove link
     with _db() as conn:
         conn.execute("DELETE FROM account_links WHERE linked_id=?", (user_id,))
@@ -304,4 +321,6 @@ async def unlink_account(
     lines.append(f"• Saved info: {si_result}.")
     if bank_result:
         lines.append(f"• Message history: {bank_result}.")
+    if tl_stats.get("copied"):
+        lines.append(f"• Timeline: {tl_stats['copied']} moment(s) copied.")
     return "\n".join(lines)
