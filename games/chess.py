@@ -11,6 +11,7 @@ import time
 from PIL import Image, ImageDraw, ImageFont
 from typing import Union, Tuple, Optional
 from console import console
+from games.chess_style import choose_move
 from config import (
     CHESS_ENGINE_PATH,
     CHESS_ENGINE_DEFAULT_ELO,
@@ -771,8 +772,11 @@ class DiscordChessManager:
                 if clock_left is not None:
                     # Never burn more than a small slice of the remaining clock on one move.
                     think = max(0.05, min(think, clock_left * 0.08))
-                result = await engine.play(board, chess.engine.Limit(time=think))
-                move = result.move
+                try:
+                    move = await choose_move(engine, board, elo, think)
+                except Exception as e:
+                    console.log(f"Arona style move failed, using plain engine move: {e}", "WARN")
+                    move = (await engine.play(board, chess.engine.Limit(time=think))).move
                 if move is None:
                     return False, "Engine returned no move (game likely over).", None
 
