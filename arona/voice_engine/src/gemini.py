@@ -25,6 +25,7 @@ def _close_code(e: BaseException):
 
 
 _MODEL_BAD = {}   # model -> monotonic time until which LIVE_MODEL_FALLBACK is used instead
+_HANDSHAKE_RETRIES = 3   # handshake timeout = network problem, retry the SAME key instead of rotating
 
 
 class GeminiWebSocket:
@@ -43,6 +44,7 @@ class GeminiWebSocket:
         self._resume_model = None       # model that issued the handle (handles are scoped to it)
         self._resume_key_val = None     # actual key that issued the handle (indices shift on rotation)
         self._key_val = None            # key used by the current connection
+        self._sticky_key = None         # key whose handshake timed out; next connect() starts with it
         self._key_idx = None
         self._last_connect_resumed = False
         self._closing = False
@@ -187,7 +189,12 @@ class GeminiWebSocket:
                 else:
                     console.log("[Gemini Live] Resume handle is tied to an old key/model; starting a fresh session", "INFO")
                     self._resume_handle = self._resume_key = self._resume_model = self._resume_key_val = None
-            for i in order:
+            if self._sticky_key in api_keys:
+                _idx = api_keys.index(self._sticky_key)
+                order.remove(_idx)
+                order.insert(0, _idx)
+            timeouts = 0
+            for pos, i in enumerate(order):
                 api_key = api_keys[i]
                 # The handle belongs to ONE key; other keys must start fresh, otherwise
                 # their setup carries a foreign handle and the server answers 1008.
@@ -206,6 +213,7 @@ class GeminiWebSocket:
                     console.log(f"Connected to Gemini WebSocket (Key {i+1})", "INFO")
                     self._key_idx = i
                     self._key_val = api_key
+                    self._sticky_key = None
                     await self.setup(self._resume_handle if resumed else None)
                     self.receive_task = asyncio.create_task(self.listen())
                     self._last_connect_resumed = resumed
@@ -229,6 +237,22 @@ class GeminiWebSocket:
                         self._resume_handle = self._resume_key = self._resume_model = self._resume_key_val = None
                         order.append(i)                  # retry this key without the handle
                         continue
+                    if isinstance(e, TimeoutError) and self.ws is None:
+                        self._sticky_key = api_key
+                        if self._closing:
+                            return
+                        if timeouts < _HANDSHAKE_RETRIES:
+                            timeouts += 1
+                            console.log(f"Gemini handshake timed out (Key {i+1}), retrying same key ({timeouts}/{_HANDSHAKE_RETRIES})", "WARN")
+                            await asyncio.sleep(timeouts)
+                            if self._closing:
+                                return
+                            order.insert(pos + 1, i)     # next iteration = same key
+                            continue
+                        console.log(f"Gemini handshake still timing out (Key {i+1}), giving up for now; next reconnect reuses this key", "ERROR")
+                        return
+                    self._sticky_key = None
+                    timeouts = 0
                     console.log(f"Failed to connect to Gemini (Key {i+1}): {e}", "WARN")
                     if self._active_model() == config.LIVE_MODEL and getattr(config, "LIVE_MODEL_FALLBACK", "") \
                             and any(k in _em for k in ("quota", "not found", "not supported", "unavailable")):
