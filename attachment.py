@@ -113,6 +113,7 @@ def is_video_attachment(att: discord.Attachment) -> bool:
   return False
 
 PDF_EXTENSIONS = [".pdf"]
+PDF_MAX_BYTES = 50 * 1000 * 1000   # Gemini API rejects larger PDFs with 400
 
 def is_pdf_attachment(att: discord.Attachment) -> bool:    
   mime_type = att.content_type or mimetypes.guess_type(att.filename)[0] or ""
@@ -467,7 +468,9 @@ async def process_single_attachment(att: discord.Attachment, text: bool = True) 
         try:
             # 0. Pre-check size trước khi download (att.size có sẵn từ Discord metadata,
             #    khỏi tốn băng thông + thời gian tải file chắc chắn sẽ bị reject)
-            _MAX_POSSIBLE_LIMIT = 256 * 1024 * 1024  # limit lớn nhất trong _SIZE_LIMITS (PDF)
+            _MAX_POSSIBLE_LIMIT = 256 * 1024 * 1024  # chặn trên cho mọi loại file
+            if att.filename.lower().endswith('.pdf'):
+                _MAX_POSSIBLE_LIMIT = PDF_MAX_BYTES
             if getattr(att, 'size', None) and att.size > _MAX_POSSIBLE_LIMIT:
                 console.log(
                     f"Skip download, file too large: {att.filename} "
@@ -547,9 +550,9 @@ async def process_single_attachment(att: discord.Attachment, text: bool = True) 
             
             # 4b. Size limit check per MIME category
             _SIZE_LIMITS = {
-                "application/pdf": 256 * 1024 * 1024,
-                "video/":          128 * 1024 * 1024,
-                "audio/":          80 * 1024 * 1024,
+                "application/pdf": PDF_MAX_BYTES,
+                "video/":          70 * 1000 * 1000,   # inline request cap is 100MB, base64 adds 1/3
+                "audio/":          70 * 1000 * 1000,
                 "image/":          40 * 1024 * 1024,
                 "text/plain":       30 * 1024 * 1024,
             }

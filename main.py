@@ -2150,6 +2150,10 @@ async def summarize_channel_messages(
             for att in msg.attachments:
                 mt = att.content_type or ""
                 if mt.startswith("image/") or mt == "application/pdf":
+                    from attachment import PDF_MAX_BYTES
+                    if att.size > (PDF_MAX_BYTES if mt == "application/pdf" else 40 * 1000 * 1000):
+                        line += f" [attachment: {att.filename} (too large: {att.size / 1e6:.0f}MB)]"
+                        continue
                     try:
                         sess = await session_manager.get_session()
                         async with sess.get(att.url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
