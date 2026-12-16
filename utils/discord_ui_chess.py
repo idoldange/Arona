@@ -19,6 +19,7 @@ import discord
 
 from console import console
 from games.chess import chess_manager
+from games.chess_style import warmup as chess_warmup
 
 # Persisted board messages: {channel_id: message_id} of the latest interactive
 # board per channel. Lets us re-attach fresh ChessBoardViews after a bot restart
@@ -333,6 +334,7 @@ class ChessNewGameButton(discord.ui.Button):
             reply_lines.append(msg)
         else:
             user_color = chess_manager.get_user_color(channel_id)
+            await chess_warmup()
             success, msg = chess_manager.start_engine_game(channel_id, user_color=user_color, time_control=chess_manager.get_time_control(channel_id))
             reply_lines.append(msg)
             if success and user_color == "black":

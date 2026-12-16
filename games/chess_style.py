@@ -67,6 +67,41 @@ def _pick(moves: list, logits: list) -> chess.Move:
     return random.choices(moves, weights=[math.exp(x - top) for x in logits])[0]
 
 
+async def warmup():
+    """Start Maia and load its model ahead of time so the first move is not slow."""
+    global _maia
+    async with _maia_lock:
+        if _maia is not None:
+            return
+        try:
+            _maia = await chess.engine.popen_uci(_MAIA_CMD + ["--seed", str(random.randrange(2**31))])
+            await asyncio.wait_for(
+                _maia[1].play(chess.Board(), chess.engine.Limit(nodes=1)), timeout=120
+            )
+            console.log("Maia-3 ready", "INFO")
+        except Exception as e:
+            console.log(f"Maia-3 warmup failed, using Stockfish: {type(e).__name__}: {e}", "WARN")
+            if _maia is not None:
+                _maia[0].close()
+                _maia = None
+
+
+async def shutdown():
+    """Stop the Maia process when the bot shuts down."""
+    global _maia
+    async with _maia_lock:
+        if _maia is None:
+            return
+        try:
+            await asyncio.wait_for(_maia[1].quit(), timeout=5)
+        except Exception:
+            try:
+                _maia[0].close()
+            except Exception:
+                pass
+        _maia = None
+
+
 async def _maia_move(board: chess.Board, elo: int):
     """Return Arona's move from Maia-3, or None if Maia cannot be used."""
     global _maia, _maia_retry_after

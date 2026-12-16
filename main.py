@@ -165,6 +165,7 @@ from utils.desktop import DesktopManager
 from console.command import * 
 from typing import Dict, Tuple, Union, List, Any
 from games.chess import chess_manager
+from games.chess_style import warmup as chess_warmup, shutdown as chess_style_shutdown
 # extracted modules
 from utils.tool_status import get_function_execution_message, get_function_done_message
 from utils.tool_schemas import get_gemini_tools, validate_tool_args
@@ -8911,6 +8912,7 @@ async def on_ready():
       await asyncio.gather(fetch_public_ip(), get_browser(), init_session())
       await init_context()  # depends on browser from get_browser()
       asyncio.create_task(ensure_soundfonts())  # soundfonts/ trong (chi co SOURCES.md) -> tai nen, khong chan bot
+      asyncio.create_task(chess_warmup())  # load Maia nen de bot khoi dong nhanh
       try:
         await activity_server.start(client)  # backend cua Discord Activity (DAW); chi bind 127.0.0.1
       except Exception as e:
@@ -9591,6 +9593,7 @@ async def on_message(message):
     if tc_arg and time_control is None:
       await send_with_retry(message.channel, "Invalid time control. Use `minutes+increment`, e.g. `3+2` or `10+0` (base 0.25-180 min, increment 0-60 s).")
       return
+    await chess_warmup()
     success, msg = chess_manager.start_engine_game(message.channel.id, int(elo_arg) if elo_arg else None, user_color=color_arg, time_control=time_control)
     if success:
       engine_started_lines = [msg]
@@ -9627,6 +9630,7 @@ async def on_message(message):
         return
     else:
       time_control = "keep"
+    await chess_warmup()
     success, msg = chess_manager.restart_engine_game(message.channel.id, int(elo_arg) if elo_arg else None, user_color=color_arg, time_control=time_control)
     if success:
       engine_started_lines = [msg]
@@ -10364,6 +10368,10 @@ async def _status_notice(text: str) -> None:
 async def graceful_shutdown(exit_code=0):
   if desktop_manager:
     await desktop_manager.close_all()
+  try:
+    await chess_style_shutdown()
+  except Exception as e:
+    console.log(f"Failed to stop Maia: {e}", "WARN")
   console.log("\033[31m[SHUTDOWN] Shutting down bot...\033[0m", "INFO")
   try:
     async with asyncio.timeout(30):
