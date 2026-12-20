@@ -262,7 +262,7 @@ Text-channel groups unload after five incoming messages; loading a group refresh
 | `database/msg_bank.db` | Message history, about 600 messages/user |
 | `database/vector_db/` | Persistent ChromaDB and `msg_bank` collection |
 | `database/affection.db` | Global mood and user bond |
-| `database/apikeys.db` | BYOK keys, quota, encryption metadata |
+| `database/apikeys.db` | BYOK keys, quota, per-user model preference (`user_model_pref`, set via `!arona model`), encryption metadata |
 | `database/schedule.db` | One-shot/recurring tasks and retries |
 | `database/channel_memory.db` | Channel memory |
 | `database/guild_memory.db` | Guild memory |
@@ -870,7 +870,7 @@ Text-channel groups are loaded per channel and automatically unloaded after five
 | `database/msg_bank.db` | Message history; about 600 messages/user |
 | `database/vector_db/` | Persistent ChromaDB and `msg_bank` collection |
 | `database/affection.db` | Global mood and user bond |
-| `database/apikeys.db` | BYOK keys, quota, encryption metadata |
+| `database/apikeys.db` | BYOK keys, quota, per-user model preference (`user_model_pref`, set via `!arona model`), encryption metadata |
 | `database/schedule.db` | One-shot/recurring tasks and retries |
 | `database/channel_memory.db` | Channel memory |
 | `database/guild_memory.db` | Guild memory |

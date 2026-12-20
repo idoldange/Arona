@@ -82,7 +82,7 @@ from utils.memory import memory
 from affection import special as _special
 from utils.migration_keys import get_or_create_key, reset_key, resolve_id, link_account, unlink_account, is_linked, delete_key
 from utils import apikeys
-from utils.discord_ui_apikeys import build_addkey_embed, build_listkeys_embed
+from utils.discord_ui_apikeys import build_addkey_embed, build_listkeys_embed, ModelSelectView
 from utils.discord_ui_affection import build_bond_embed, AffectionView
 server_start_time = time.time()
 import os
@@ -4741,9 +4741,20 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
   _rate_limit_model = BYOK_RATE_LIMIT_MODEL if use_byok_models else RATE_LIMIT_MODEL
   _rate_limit_model_ = BYOK_RATE_LIMIT_MODEL_ if use_byok_models else RATE_LIMIT_MODEL_
 
+  # User-chosen model (!arona model). BYOK/admin only, never overrides an explicit caller model.
+  _pinned_model = None
+  if use_byok_models and byok_user_id is not None and not _model_explicitly_requested:
+    try:
+      _pinned_model = apikeys.get_model_pref(int(byok_user_id))
+    except Exception:
+      _pinned_model = None
+
   if not _model_explicitly_requested:
     _byok_model_override = _BYOK_LAST_WORKING_MODEL.get(byok_user_id) if use_byok_models else None
-    if _byok_model_override:
+    if _pinned_model:
+      console.log(f"[KEY_STATE] Applying user-chosen model for {byok_user_id}: {_pinned_model}", "INFO")
+      model_name = _pinned_model
+    elif _byok_model_override:
       console.log(f"[KEY_STATE] Applying BYOK per-user model override for {byok_user_id}: {_byok_model_override}", "INFO")
       model_name = _byok_model_override
     elif use_byok_models:
@@ -5076,7 +5087,7 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
 
   result = await try_request(model_name)
   
-  if "error" in result and model_name != _fallback_model:
+  if "error" in result and model_name != _fallback_model and not _pinned_model:
     console.log(f"Fallback to {_fallback_model}", "WARN")
     result = await try_request(_fallback_model, use_smart_fallback=True)
   
@@ -5146,6 +5157,16 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
   # own key — they still draw from the shared free pool, but run the better model.
   is_admin = message is not None and message.author.id in ADMINS
   use_byok_models = using_own_keys or is_admin
+
+  # User-chosen model (!arona model): ask_gemini already put it in model_name. If it hits
+  # an all-429, report the error (with a hint to !arona model) instead of silently downgrading.
+  _pinned_model = None
+  if use_byok_models and byok_user_id is not None:
+    try:
+      _pinned_model = apikeys.get_model_pref(int(byok_user_id))
+    except Exception:
+      _pinned_model = None
+  _pinned_active = bool(_pinned_model) and model_name == _pinned_model
 
   # BYOK requests use their own model ladder (config.BYOK_*); free-tier requests keep the
   # shared ladder. Reassigned to the shared ladder below if this BYOK request falls back
@@ -5993,6 +6014,9 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           # Marking exhausted this early used to make every future request today skip
           # straight past a perfectly usable key+fallback-model combo (see the splice
           # block below, which is the actually-correct place to mark exhaustion).
+          if _pinned_active and model_name == _pinned_model:
+            console.log(f"[429-ALL] User-chosen model {_pinned_model} is rate-limited on all keys for {byok_user_id} — reporting instead of switching", "WARN")
+            return {"error": "pinned_model_429", "details": last_error_detail}
           if model_name != _rate_limit_model:
             console.log(f"[429-ALL] All {len(key_order)} keys returned 429, switching to {_rate_limit_model} early{_scope_note}", "WARN")
             model_name = _rate_limit_model
@@ -8663,6 +8687,12 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
         console.log(f"Model used: {model_name}", "INFO")
         console.log("===== [END MESSAGE] =====", "INFO")
         return
+      if isinstance(raw_reply, dict) and raw_reply.get("error") == "pinned_model_429":
+        _pm = apikeys.get_model_pref(resolve_id(message.author.id)) or model_name
+        await send_with_retry(message.channel, f"Your selected model `{_pm}` is rate-limited right now. Use `!arona model` to switch to another model, or try again in a moment.")
+        console.log(f"User-chosen model {_pm} rate-limited on all keys", "WARN")
+        console.log("===== [END MESSAGE] =====", "INFO")
+        return
       if isinstance(raw_reply, dict) and raw_reply.get("error") == "503":
         await send_with_retry(message.channel, "Arona is having trouble reaching the AI servers right now. Please try again in a few minutes.")
         console.log("Received 503 from Gemini API", "ERROR")
@@ -9134,6 +9164,7 @@ async def on_message(message):
       "- `!arona tracking opt-in`: Resume presence tracking for new game sessions\n"
       "- `!arona addkey`: Add your own Gemini API key(s) via an embed/modal — no daily limit, runs on a better model\n"
       "- `!arona listkeys`: View your saved keys (ephemeral, only you can see)\n"
+      "- `!arona model`: Choose which Gemini model Arona uses for you (BYOK only)\n"
       "- `!arona removekey <index>`: Remove a key by its index from `!arona listkeys`\n"
       "- `!arona quota`: Check your remaining daily messages\n"
       "- `!arona affection`: Show your bond rank and Arona's current mood\n"
@@ -9434,6 +9465,29 @@ async def on_message(message):
       return
     embed = discord.Embed(title="Key removed", description=f"Removed key `{apikeys.mask_key(removed)}`.", color=discord.Color.green())
     await send_with_retry(message.channel, embed=embed)
+    return
+
+  # !arona model — BYOK/admin only: pick which Gemini model Arona uses for you (dropdown, models detected live from the user's key)
+  if message.content.lower().strip() == "!arona model":
+    console.log(f"User {message.author.display_name} used !arona model", "INFO")
+    _m_uid = resolve_id(message.author.id)
+    _m_own = apikeys.get_keys(_m_uid) or []
+    if not _m_own and message.author.id not in ADMINS:
+      await send_with_retry(message.channel, "`!arona model` is BYOK-only. Add your own Gemini key with `!arona addkey` to unlock it.")
+      return
+    _m_keys = _m_own or list(GEMINI_API_KEY)[:3]
+    async with message.channel.typing():
+      async with aiohttp.ClientSession() as _m_session:
+        _m_models, _m_err = await apikeys.list_models(_m_session, _m_keys)
+    if not _m_models:
+      await send_with_retry(message.channel, f"Couldn't fetch the model list ({_m_err}). Check `!arona listkeys` and try `!arona model` again.")
+      return
+    _m_view = ModelSelectView(message.author.id, _m_models, apikeys.get_model_pref(_m_uid))
+    try:
+      _m_view.message = await send_with_retry(message.channel, embed=_m_view.build_embed(), view=_m_view)
+    except Exception as e:
+      console.log(f"Failed to send model select: {e}", "ERROR")
+      await send_with_retry(message.channel, "Failed to send the model menu. Please try again later.")
     return
 
   # !arona bond (aliases: !arona mood, !arona affection) — bond rank + Arona's current mood, with a button for the user's own saved memory (ephemeral)

@@ -130,3 +130,110 @@ def build_listkeys_embed() -> tuple[discord.Embed, "ListKeysView"]:
         color=discord.Color.blurple(),
     )
     return embed, ListKeysView()
+
+
+MODEL_PAGE_SIZE = 25
+MODEL_VIEW_TIMEOUT = 120
+
+
+def _clear_byok_model_override(user_id):
+    """Drop the in-memory 429-fallback override so the new choice takes effect right away.
+    The bot runs as __main__ (see ApiKeyModal), so grab it from sys.modules."""
+    _main = sys.modules.get("__main__")
+    if _main is not None:
+        try:
+            _main._BYOK_LAST_WORKING_MODEL.pop(str(user_id), None)
+        except Exception:
+            pass
+
+
+class ModelSelectView(discord.ui.View):
+    def __init__(self, discord_user_id: int, models: list[str], current: "str | None"):
+        super().__init__(timeout=MODEL_VIEW_TIMEOUT)
+        self.discord_user_id = discord_user_id
+        self.user_id = resolve_id(discord_user_id)
+        self.models = models
+        self.current = current
+        self.page = 0
+        self.pages = max(1, (len(models) + MODEL_PAGE_SIZE - 1) // MODEL_PAGE_SIZE)
+        self.message = None  # set by the sender so on_timeout can disable the view
+        self._rebuild()
+
+    def build_embed(self) -> discord.Embed:
+        embed = discord.Embed(
+            title="Choose your Gemini model",
+            description=(
+                f"Current: `{self.current or 'Default (auto)'}`\n"
+                "Pick a model below. If your chosen model gets rate-limited, Arona will tell you "
+                "instead of silently switching — run `!arona model` again to pick another one."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text=f"Page {self.page + 1}/{self.pages} • {len(self.models)} models available")
+        return embed
+
+    def _rebuild(self):
+        self.clear_items()
+        start = self.page * MODEL_PAGE_SIZE
+        chunk = self.models[start:start + MODEL_PAGE_SIZE]
+        select = discord.ui.Select(
+            placeholder="Select a model...",
+            options=[discord.SelectOption(label=m[:100], value=m, default=(m == self.current)) for m in chunk],
+            row=0,
+        )
+        select.callback = self._on_select
+        self.add_item(select)
+
+        prev_btn = discord.ui.Button(label="Prev", style=discord.ButtonStyle.secondary, disabled=self.page == 0, row=1)
+        prev_btn.callback = self._on_prev
+        next_btn = discord.ui.Button(label="Next", style=discord.ButtonStyle.secondary, disabled=self.page >= self.pages - 1, row=1)
+        next_btn.callback = self._on_next
+        reset_btn = discord.ui.Button(label="Reset to default", style=discord.ButtonStyle.danger, disabled=self.current is None, row=1)
+        reset_btn.callback = self._on_reset
+        if self.pages > 1:
+            self.add_item(prev_btn)
+            self.add_item(next_btn)
+        self.add_item(reset_btn)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.discord_user_id:
+            await interaction.response.send_message("This menu belongs to someone else. Run `!arona model` yourself.", ephemeral=True)
+            return False
+        return True
+
+    async def _on_prev(self, interaction: discord.Interaction):
+        self.page = max(0, self.page - 1)
+        self._rebuild()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def _on_next(self, interaction: discord.Interaction):
+        self.page = min(self.pages - 1, self.page + 1)
+        self._rebuild()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def _finish(self, interaction: discord.Interaction, text: str):
+        for item in self.children:
+            item.disabled = True
+        embed = discord.Embed(title="Model updated", description=text, color=discord.Color.green())
+        await interaction.response.edit_message(embed=embed, view=self)
+        self.stop()
+
+    async def _on_select(self, interaction: discord.Interaction):
+        model = interaction.data["values"][0]
+        apikeys.set_model_pref(self.user_id, model)
+        _clear_byok_model_override(self.user_id)
+        await self._finish(interaction, f"Arona will now use `{model}` for you.")
+
+    async def _on_reset(self, interaction: discord.Interaction):
+        apikeys.clear_model_pref(self.user_id)
+        _clear_byok_model_override(self.user_id)
+        await self._finish(interaction, "Back to the default model (auto fallback enabled).")
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except Exception:
+                pass

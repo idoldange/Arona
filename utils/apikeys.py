@@ -33,7 +33,13 @@ def _conn():
         message_count INTEGER DEFAULT 0,
         PRIMARY KEY (user_id, date)
     )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS user_model_pref (
+        user_id INTEGER PRIMARY KEY,
+        model TEXT NOT NULL,
+        updated_at TEXT
+    )""")
     c.execute("""CREATE TABLE IF NOT EXISTS global_quota (
+
         date TEXT PRIMARY KEY,
         message_count INTEGER DEFAULT 0
     )""")
@@ -193,6 +199,27 @@ def delete_all(user_id: int):
     with _conn() as c:
         c.execute("DELETE FROM user_credentials WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM user_quota WHERE user_id=?", (user_id,))
+        c.execute("DELETE FROM user_model_pref WHERE user_id=?", (user_id,))
+
+
+def get_model_pref(user_id: int) -> "str | None":
+    with _conn() as c:
+        row = c.execute("SELECT model FROM user_model_pref WHERE user_id=?", (user_id,)).fetchone()
+    return row[0] if row and row[0] else None
+
+
+def set_model_pref(user_id: int, model: str):
+    with _conn() as c:
+        c.execute(
+            "INSERT INTO user_model_pref (user_id, model, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET model=excluded.model, updated_at=excluded.updated_at",
+            (user_id, model, time.strftime("%Y-%m-%d %H:%M:%S")),
+        )
+
+
+def clear_model_pref(user_id: int):
+    with _conn() as c:
+        c.execute("DELETE FROM user_model_pref WHERE user_id=?", (user_id,))
 
 
 import aiohttp
@@ -232,3 +259,48 @@ async def validate_key(session: aiohttp.ClientSession, key: str) -> tuple[bool, 
 
 def split_raw_keys(raw: str) -> list[str]:
     return [_clean(k) for k in raw.split(",") if _clean(k)]
+
+
+_MODEL_EXCLUDE = ("embedding", "tts", "image", "live", "audio", "native", "robotics", "computer-use", "learnlm", "aqa")
+
+
+async def list_models(session: aiohttp.ClientSession, keys: list[str]) -> tuple["list[str] | None", "str | None"]:
+    """List chat-capable Gemini models usable with the given key(s).
+
+    Tries keys in order and returns (models, None) from the first one that works,
+    or (None, reason) if every key failed. Models are returned without the
+    'models/' prefix, newest names first. Never cached: called on every !arona model.
+    """
+    last_reason = "no key available"
+    for key in keys:
+        models: set[str] = set()
+        page_token = None
+        try:
+            while True:
+                params = {"key": key, "pageSize": 1000}
+                if page_token:
+                    params["pageToken"] = page_token
+                async with session.get(GEMINI_VALIDATE_URL, params=params, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                    if resp.status != 200:
+                        last_reason = f"HTTP {resp.status}"
+                        models = set()
+                        break
+                    data = await resp.json()
+                for m in data.get("models", []):
+                    name = str(m.get("name", "")).removeprefix("models/")
+                    if not name.startswith("gemini-"):
+                        continue
+                    if "generateContent" not in m.get("supportedGenerationMethods", []):
+                        continue
+                    if any(x in name for x in _MODEL_EXCLUDE):
+                        continue
+                    models.add(name)
+                page_token = data.get("nextPageToken")
+                if not page_token:
+                    break
+        except Exception as e:
+            last_reason = f"{type(e).__name__}"
+            continue
+        if models:
+            return sorted(models, reverse=True), None
+    return None, last_reason
