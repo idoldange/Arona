@@ -2,7 +2,8 @@ import asyncio
 import sys
 import aiohttp
 import discord
-from utils import apikeys
+from urllib.parse import urlsplit
+from utils import apikeys, openai_compat
 from utils.migration_keys import resolve_id
 
 TUTORIAL_URL = "https://youtu.be/PdOuGVz0ZIw?si=MbFpJgD0iy9uHvYU&t=10" #not my vid
@@ -237,3 +238,145 @@ class ModelSelectView(discord.ui.View):
                 await self.message.edit(view=self)
             except Exception:
                 pass
+
+
+class EndpointModal(discord.ui.Modal, title="Custom OpenAI-compatible endpoint"):
+    base_url = discord.ui.TextInput(label="Base URL", placeholder="https://openrouter.ai/api/v1", max_length=300)
+    api_key = discord.ui.TextInput(label="API key", required=False, max_length=500)
+    models = discord.ui.TextInput(label="Model name(s), empty = auto detect", required=False, max_length=500)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        user_id = resolve_id(interaction.user.id)
+        try:
+            base_url = openai_compat.normalize_base_url(str(self.base_url.value))
+        except ValueError as e:
+            await interaction.followup.send(str(e), ephemeral=True)
+            return
+        key = str(self.api_key.value).strip()
+        names = list(dict.fromkeys(m.strip() for m in str(self.models.value).split(",") if m.strip()))[:10]
+        if not names:
+            await self._auto_detect(interaction, user_id, base_url, key)
+            return
+        results = await asyncio.gather(*[openai_compat.probe(base_url, key, m) for m in names])
+        working = {m: caps for m, (caps, _) in zip(names, results) if caps}
+        lines = [f"`{m}`: {reason[:300]}" for m, (caps, reason) in zip(names, results) if not caps]
+        if working:
+            apikeys.set_endpoint(user_id, base_url, key, working)
+            lines.insert(0, f"Saved {len(working)} model(s). Arona now chats through your endpoint.\n"
+                            "Use `!arona endpoint` to switch model or set what it can read.")
+        else:
+            lines.insert(0, "Nothing saved, no model answered:")
+        await interaction.followup.send("\n".join(lines)[:2000], ephemeral=True)
+
+    async def _auto_detect(self, interaction: discord.Interaction, user_id: int, base_url: str, key: str):
+        models, error = await openai_compat.list_models(base_url, key)
+        if error:
+            await interaction.followup.send(f"Couldn't detect models ({error}). Check the URL or type the model name.", ephemeral=True)
+            return
+        # /models may be public, so test a few models to check the key and pick a working one.
+        working, reason = None, None
+        for name in list(models)[:3]:
+            caps, reason = await openai_compat.probe(base_url, key, name)
+            if caps:
+                working = name
+                models = {name: caps, **{m: c for m, c in models.items() if m != name}}
+                break
+            if reason.startswith(("HTTP 401", "HTTP 403")):
+                await interaction.followup.send(f"Nothing saved, the provider refused the key ({reason[:300]}).", ephemeral=True)
+                return
+        apikeys.set_endpoint(user_id, base_url, key, models)
+        note = (f"Active: `{working}`." if working else
+                f"None of the first models answered ({str(reason)[:200]}), so pick one that works.")
+        view = EndpointView(interaction.user.id)
+        await interaction.followup.send(f"Found {len(models)} model(s). {note}",
+                                        embed=view.build_embed(), view=view, ephemeral=True)
+
+
+class EndpointView(discord.ui.View):
+    """Settings for one user's endpoint: active model and its capabilities."""
+
+    def __init__(self, discord_user_id: int):
+        super().__init__(timeout=300)
+        self.discord_user_id = discord_user_id
+        self.user_id = resolve_id(discord_user_id)
+        ep = apikeys.get_endpoint(self.user_id)
+        self.page = ep["models"].index(ep["model"]) // MODEL_PAGE_SIZE if ep else 0
+        self._rebuild()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.discord_user_id:
+            await interaction.response.send_message("This menu isn't yours. Run `!arona endpoint` yourself.", ephemeral=True)
+            return False
+        return True
+
+    def build_embed(self) -> discord.Embed:
+        ep = apikeys.get_endpoint(self.user_id)
+        if ep:
+            enabled = ", ".join(c for c, on in ep["caps"].items() if on) or "text only"
+            text = f"Host: `{urlsplit(ep['base_url']).hostname}`\nModel: `{ep['model']}`\nEnabled: {enabled}"
+        else:
+            text = ("Not set, Arona uses Gemini. Add an OpenAI-compatible endpoint to chat through your own model.\n"
+                    "Your messages, channel context and Arona's memory of you are sent to that provider.")
+        return discord.Embed(title="Custom endpoint", description=text, color=discord.Color.blurple())
+
+    def _rebuild(self):
+        self.clear_items()
+        ep = apikeys.get_endpoint(self.user_id)
+
+        async def open_modal(interaction):
+            await interaction.response.send_modal(EndpointModal())
+
+        setup = discord.ui.Button(label="Set endpoint", style=discord.ButtonStyle.primary)
+        setup.callback = open_modal
+        self.add_item(setup)
+        if not ep:
+            return
+
+        async def remove(interaction):
+            apikeys.remove_endpoint(self.user_id)
+            await self._refresh(interaction)
+
+        delete = discord.ui.Button(label="Remove", style=discord.ButtonStyle.danger)
+        delete.callback = remove
+        self.add_item(delete)
+
+        pages = (len(ep["models"]) + MODEL_PAGE_SIZE - 1) // MODEL_PAGE_SIZE
+        self.page = min(self.page, pages - 1)
+        start = self.page * MODEL_PAGE_SIZE
+        model = discord.ui.Select(placeholder=f"Active model (page {self.page + 1}/{pages})", options=[
+            discord.SelectOption(label=m[:100], value=str(i), default=(m == ep["model"]))
+            for i, m in enumerate(ep["models"][start:start + MODEL_PAGE_SIZE], start)])
+
+        async def pick(interaction):
+            apikeys.set_endpoint_model(self.user_id, ep["models"][int(model.values[0])])
+            await self._refresh(interaction)
+
+        model.callback = pick
+        self.add_item(model)
+
+        caps = discord.ui.Select(placeholder="What this model supports", min_values=0,
+                                 max_values=len(openai_compat.CAPABILITIES), options=[
+            discord.SelectOption(label=c, value=c, default=ep["caps"].get(c, False))
+            for c in openai_compat.CAPABILITIES])
+
+        async def set_caps(interaction):
+            apikeys.set_endpoint_caps(self.user_id, ep["model"], caps.values)
+            await self._refresh(interaction)
+
+        caps.callback = set_caps
+        self.add_item(caps)
+
+        if pages > 1:
+            for label, step in (("Prev models", -1), ("Next models", 1)):
+                async def turn(interaction, step=step):
+                    self.page += step
+                    await self._refresh(interaction)
+
+                nav = discord.ui.Button(label=label, disabled=not 0 <= self.page + step < pages)
+                nav.callback = turn
+                self.add_item(nav)
+
+    async def _refresh(self, interaction: discord.Interaction):
+        self._rebuild()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)

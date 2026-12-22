@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from cryptography.fernet import Fernet
 from config import FREE_TIER_DAILY_LIMIT, GLOBAL_DAILY_SOFT_LIMIT
 from config import BYOK_DB_PATH as DB_PATH
+from utils.openai_compat import CAPABILITIES
 import dotenv
 dotenv.load_dotenv()
 
@@ -43,7 +44,59 @@ def _conn():
         date TEXT PRIMARY KEY,
         message_count INTEGER DEFAULT 0
     )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS user_endpoint (
+        user_id INTEGER PRIMARY KEY,
+        base_url TEXT NOT NULL,
+        key_encrypted BLOB,
+        model TEXT NOT NULL
+    )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS user_endpoint_model (
+        user_id INTEGER,
+        model TEXT,
+        vision INTEGER, audio INTEGER, pdf INTEGER, video INTEGER, tools INTEGER,
+        PRIMARY KEY (user_id, model)
+    )""")
     return c
+
+
+def set_endpoint(user_id: int, base_url: str, key: str, models: dict[str, dict]):
+    """Replace the user's endpoint. models = {name: caps}; the first one becomes active."""
+    with _conn() as c:
+        c.execute("DELETE FROM user_endpoint_model WHERE user_id=?", (user_id,))
+        c.execute("INSERT OR REPLACE INTO user_endpoint VALUES (?,?,?,?)",
+                  (user_id, base_url, _fernet.encrypt(key.encode()), next(iter(models))))
+        for name, caps in models.items():
+            c.execute("INSERT INTO user_endpoint_model VALUES (?,?,?,?,?,?,?)",
+                      (user_id, name, *[int(bool(caps.get(x))) for x in CAPABILITIES]))
+
+
+def get_endpoint(user_id: int) -> "dict | None":
+    """{"base_url", "key", "model", "caps", "models"} of the user's custom endpoint, or None."""
+    with _conn() as c:
+        row = c.execute("SELECT base_url, key_encrypted, model FROM user_endpoint WHERE user_id=?", (user_id,)).fetchone()
+        if not row:
+            return None
+        rows = c.execute("SELECT model, vision, audio, pdf, video, tools FROM user_endpoint_model WHERE user_id=? ORDER BY rowid", (user_id,)).fetchall()
+    models = {r[0]: {x: bool(v) for x, v in zip(CAPABILITIES, r[1:])} for r in rows}
+    return {"base_url": row[0], "key": _fernet.decrypt(row[1]).decode(), "model": row[2],
+            "caps": models.get(row[2], {}), "models": list(models)}
+
+
+def set_endpoint_model(user_id: int, model: str):
+    with _conn() as c:
+        c.execute("UPDATE user_endpoint SET model=? WHERE user_id=?", (model, user_id))
+
+
+def set_endpoint_caps(user_id: int, model: str, enabled: list[str]):
+    with _conn() as c:
+        c.execute("UPDATE user_endpoint_model SET vision=?, audio=?, pdf=?, video=?, tools=? WHERE user_id=? AND model=?",
+                  (*[int(x in enabled) for x in CAPABILITIES], user_id, model))
+
+
+def remove_endpoint(user_id: int) -> bool:
+    with _conn() as c:
+        c.execute("DELETE FROM user_endpoint_model WHERE user_id=?", (user_id,))
+        return c.execute("DELETE FROM user_endpoint WHERE user_id=?", (user_id,)).rowcount > 0
 
 
 def _enc(keys: list[str]) -> bytes:
@@ -134,7 +187,7 @@ def check_quota(user_id: int, ignore_own_key: bool = False) -> bool:
     all failed for this request and the bot needs to know whether it's allowed to
     fall back to the shared free key pool.
     """
-    if not ignore_own_key and has_own_key(user_id):
+    if not ignore_own_key and (has_own_key(user_id) or get_endpoint(user_id)):
         return True
     with _conn() as c:
         row = c.execute("SELECT message_count FROM user_quota WHERE user_id=? AND date=?", (user_id, _today())).fetchone()
@@ -157,7 +210,7 @@ def increment_quota(user_id: int, ignore_own_key: bool = False):
     user actually fell back to a shared free key for this request, so that usage still
     counts against their free-tier allowance.
     """
-    if not ignore_own_key and has_own_key(user_id):
+    if not ignore_own_key and (has_own_key(user_id) or get_endpoint(user_id)):
         return
     today = _today()
     with _conn() as c:
@@ -180,7 +233,7 @@ def get_quota_status(user_id: int, ignore_own_key: bool = False):
     Pass ignore_own_key=True to get the underlying free-tier usage numbers regardless
     (e.g. to report how much of the free-tier fallback a BYOK user has used today).
     """
-    if not ignore_own_key and has_own_key(user_id):
+    if not ignore_own_key and (has_own_key(user_id) or get_endpoint(user_id)):
         return None, None
     with _conn() as c:
         row = c.execute("SELECT message_count FROM user_quota WHERE user_id=? AND date=?", (user_id, _today())).fetchone()
@@ -200,6 +253,7 @@ def delete_all(user_id: int):
         c.execute("DELETE FROM user_credentials WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM user_quota WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM user_model_pref WHERE user_id=?", (user_id,))
+    remove_endpoint(user_id)
 
 
 def get_model_pref(user_id: int) -> "str | None":

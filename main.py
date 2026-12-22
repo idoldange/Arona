@@ -81,8 +81,8 @@ from utils.scheduler import *
 from utils.memory import memory
 from affection import special as _special
 from utils.migration_keys import get_or_create_key, reset_key, resolve_id, link_account, unlink_account, is_linked, delete_key
-from utils import apikeys
-from utils.discord_ui_apikeys import build_addkey_embed, build_listkeys_embed, ModelSelectView
+from utils import apikeys, openai_compat
+from utils.discord_ui_apikeys import build_addkey_embed, build_listkeys_embed, ModelSelectView, EndpointView
 from utils.discord_ui_affection import build_bond_embed, AffectionView
 server_start_time = time.time()
 import os
@@ -4175,6 +4175,21 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
 
 
 # § GEMINI API  (_is_tpm_limit, ask_gemini, _ask_gemini_with_functions)
+def _is_model_tier_unavailable(body_text: str) -> bool:
+  """Return True if a 429 body says this model's quota is 0 on the key's plan
+  (model not included in the free/billing tier). Rotating keys/retrying or
+  shrinking context won't help — the selected model simply isn't available.
+
+  Gemini phrasing: '* Quota exceeded for metric: ..., limit: 0, model: <name>, ...'
+  """
+  try:
+    data = json.loads(body_text)
+    msg = str(data.get("error", {}).get("message", ""))
+  except Exception:
+    msg = body_text
+  return bool(re.search(r"limit:\s*0(?![.\d])", msg))
+
+
 def _is_tpm_limit(body_text: str) -> bool:
   """Return True if a 429 body is about token-per-minute quota (context too large), not request-rate limit."""
   try:
@@ -4763,7 +4778,11 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
       model_name = _LAST_WORKING_MODEL
 
   if enable_functions:
+    # A user's own OpenAI-compatible endpoint serves their chat turns only; internal
+    # helpers (allow_model_override=False) stay on Gemini.
+    endpoint = apikeys.get_endpoint(byok_user_id) if (byok_user_id and allow_model_override) else None
     return await _ask_gemini_with_functions(
+      endpoint=endpoint,
       model_name=model_name,
       text=text,
       attachments=attachments,
@@ -5092,7 +5111,7 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
   
   return result
 
-async def _ask_gemini_with_functions(model_name: str, text: str, attachments, temperature: float, max_retries: int, sys_prompt: bool, timeout: int, custom_sys_prompt: str, msg_history, max_function_turns: int, level: str = None, message: Union[discord.Message, None] = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", max_attempts: int = None, attempt_budget: dict = None) -> dict:
+async def _ask_gemini_with_functions(model_name: str, text: str, attachments, temperature: float, max_retries: int, sys_prompt: bool, timeout: int, custom_sys_prompt: str, msg_history, max_function_turns: int, level: str = None, message: Union[discord.Message, None] = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", max_attempts: int = None, attempt_budget: dict = None, endpoint: dict | None = None) -> dict:
   """
   Handle function calls from the Gemini model.
 
@@ -5161,6 +5180,10 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
     except Exception:
       _pinned_model = None
   _pinned_active = bool(_pinned_model) and model_name == _pinned_model
+  if endpoint:
+    # One key, no rotation, no model ladder, no free-pool fallback.
+    keys, num_own_keys, using_own_keys, use_byok_models = [endpoint["key"]], 0, False, False
+    model_name, _pinned_active = endpoint["model"], False
 
   # BYOK requests use their own model ladder (config.BYOK_*); free-tier requests keep the
   # shared ladder. Reassigned to the shared ladder below if this BYOK request falls back
@@ -5260,6 +5283,10 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           break
 
   tools = get_gemini_tools(message, model_name)
+  if endpoint:  # escalate switches between Gemini models
+    for group in tools:
+      if "function_declarations" in group:
+        group["function_declarations"] = [t for t in group["function_declarations"] if t.get("name") != "escalate"]
 
   try:
     while turn_count < max_function_turns:
@@ -5465,6 +5492,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
             await asyncio.sleep(2.0 * round_num)
         _round_429_count = 0  # 429 hits this round
         _free_429_count = 0   # of the above, how many were free-pool keys (vs own BYOK keys)
+        _round_zero_quota_count = 0  # of the 429s, how many were "limit: 0" (model not in key's tier)
         key_pos = 0
         attempt_num = 0
         _same_key_503_retries = 0  # consecutive 503s on the CURRENT key (reset when key changes)
@@ -5523,7 +5551,8 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
               # Charge the per-call request budget for this actual HTTP request. Also covers
               # the same-key 503 retries further down, which each issue another request.
               _attempt_budget["used"] += 1
-              resp = await session.post(url, json=payload, headers=headers, timeout=timeout)
+              resp = (await openai_compat.send(endpoint, payload) if endpoint
+                      else await session.post(url, json=payload, headers=headers, timeout=timeout))
               if debug_enabled:
                 console.log(f"Raw response: {await resp.text()}", "DEBUG")
             finally:
@@ -5547,6 +5576,11 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
                 except Exception:
                   pass
               thinking_msg = None
+
+            if endpoint and (resp is None or resp.status != 200):
+              detail = f"HTTP {resp.status}: {await resp.text()}" if resp is not None else "no response"
+              console.log(f"[ENDPOINT] {endpoint['model']} failed: {detail}", "WARN")
+              return {"error": "endpoint_error", "details": detail}
 
             if resp is None:
               last_error_detail = f"No response object for key index {key_idx}"
@@ -5599,7 +5633,8 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
               except Exception as te:
                 console.log(f"Thought extraction error: {te}", "WARN")
 
-              await _remember_working_key(num_own_keys, byok_user_id, key_idx)
+              if not endpoint:
+                await _remember_working_key(num_own_keys, byok_user_id, key_idx)
               _consecutive_503_count = 0
               _consecutive_503_streak = 0
               _default_model_503_count = 0
@@ -5617,6 +5652,19 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
               _round_429_count += 1
               if key_idx >= num_own_keys:
                 _free_429_count += 1
+              if _is_model_tier_unavailable(body_text):
+                # Quota `limit: 0` for this model on this key = model isn't available
+                # for this key's billing/free tier (or a shared free-pool key that got
+                # restricted/disabled for Gemini). NOT a context-size/TPM issue, so never
+                # route it into context stripping — just rotate to the next key.
+                # Only BYOK's own keys count toward the "pinned model not in tier" error;
+                # a bad free-pool key is silently skipped.
+                if using_own_keys and key_idx < num_own_keys:
+                  _round_zero_quota_count += 1
+                console.log(f"[429-NO-TIER] Key {key_idx} has zero quota for {model_name} (not in its tier / restricted), trying next key", "WARN")
+                key_pos += 1
+                _same_key_503_retries = 0
+                continue
               if _is_tpm_limit(body_text):
                 _tpm_limited_keys.add(key_idx)
                 _strip_threshold = min(_TPM_STRIP_AFTER_KEYS, len(key_order))
@@ -6009,6 +6057,11 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           # straight past a perfectly usable key+fallback-model combo (see the splice
           # block below, which is the actually-correct place to mark exhaustion).
           if _pinned_active and model_name == _pinned_model:
+            # "Model not in tier" reporting is BYOK-only (user's own key(s)). For shared
+            # free-pool keys a zero-quota key is just a restricted/disabled key — skipped above.
+            if using_own_keys and own_keys_in_order and _round_zero_quota_count == len(key_order):
+              console.log(f"[429-ALL] User-chosen model {_pinned_model} has zero quota on every own key for {byok_user_id} (not in billing tier) — reporting instead of switching", "WARN")
+              return {"error": "model_not_in_tier", "model": _pinned_model, "details": last_error_detail}
             console.log(f"[429-ALL] User-chosen model {_pinned_model} is rate-limited on all keys for {byok_user_id} — reporting instead of switching", "WARN")
             return {"error": "pinned_model_429", "details": last_error_detail}
           if model_name != _rate_limit_model:
@@ -8153,6 +8206,17 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
   _stop_typing = asyncio.Event()
   _pause_typing = asyncio.Event()
   _typing_task = asyncio.create_task(_typing_loop(message.channel, _stop_typing, None)) # this just not simulate typing at all
+
+  async def _stop_typing_now():
+    """Stop the typing loop before sending any reply/error message, so it can't fire
+    one more typing pulse racing with (or after) the message send."""
+    _stop_typing.set()
+    _typing_task.cancel()
+    try:
+      await _typing_task
+    except asyncio.CancelledError:
+      pass
+
   try:
     if True:  # NOTE: previously `async with message.channel.typing():` — removed because
               # discord.py's typing() context manager keeps sending the typing indicator
@@ -8662,6 +8726,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
       if message.author.id not in ADMINS and not apikeys.check_quota(resolve_id(message.author.id)):
         used, limit = apikeys.get_quota_status(resolve_id(message.author.id))
         reset_ts = _next_midnight_pacific_ts()
+        await _stop_typing_now()
         await send_with_retry(message.channel, f"Daily free message limit reached ({used}/{limit}). Resets <t:{reset_ts}:R>.\nType `!arona addkey` to use your own key instead — no daily limit, runs on a better model (don't worry, it's free).")
         console.log(f"User {message.author.display_name}'s daily free message limit reached ({used}/{limit}). Resets <t:{reset_ts}:R>.", "INFO")
         console.log("===== [END MESSAGE] =====", "INFO")
@@ -8676,18 +8741,34 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
         # fallback allowance is already used up today — a different situation from a
         # normal free-tier user running out, so it gets its own message.
         reset_ts = _next_midnight_pacific_ts()
+        await _stop_typing_now()
         await send_with_retry(message.channel, f"Arona couldn't get a response using your own key(s), and your free-tier fallback allowance is used up for today too. Resets <t:{reset_ts}:R>.\nCheck `!arona listkeys` — your key(s) may be invalid, out of quota on Google's side, or rate-limited. You can try `!arona addkey` to add more key(s) or wait until your quota reset.")
         console.log("BYOK own key(s) failed and free-tier fallback exhausted", "WARN")
         console.log(f"Model used: {model_name}", "INFO")
         console.log("===== [END MESSAGE] =====", "INFO")
         return
+      if isinstance(raw_reply, dict) and raw_reply.get("error") == "model_not_in_tier":
+        _pm = raw_reply.get("model") or apikeys.get_model_pref(resolve_id(message.author.id)) or model_name
+        await _stop_typing_now()
+        await send_with_retry(message.channel, f"Your selected model `{_pm}` isn't available on your Gemini API billing tier (Google reports quota `limit: 0` for it), so it can't be used right now. Use `!arona model` to pick a model included in your plan.")
+        console.log(f"User-chosen model {_pm} has zero quota in the current billing tier", "WARN")
+        console.log("===== [END MESSAGE] =====", "INFO")
+        return
+      if isinstance(raw_reply, dict) and raw_reply.get("error") == "endpoint_error":
+        _why = str(raw_reply.get("details") or "").split(":")[0]
+        await _stop_typing_now()
+        await send_with_retry(message.channel, f"Your custom endpoint didn't answer ({_why}). Check `!arona endpoint`, or remove it with `!arona endpoint remove`.")
+        console.log("===== [END MESSAGE] =====", "INFO")
+        return
       if isinstance(raw_reply, dict) and raw_reply.get("error") == "pinned_model_429":
         _pm = apikeys.get_model_pref(resolve_id(message.author.id)) or model_name
+        await _stop_typing_now()
         await send_with_retry(message.channel, f"Your selected model `{_pm}` is rate-limited right now. Use `!arona model` to switch to another model, or try again in a moment.")
         console.log(f"User-chosen model {_pm} rate-limited on all keys", "WARN")
         console.log("===== [END MESSAGE] =====", "INFO")
         return
       if isinstance(raw_reply, dict) and raw_reply.get("error") == "503":
+        await _stop_typing_now()
         await send_with_retry(message.channel, "Arona is having trouble reaching the AI servers right now. Please try again in a few minutes.")
         console.log("Received 503 from Gemini API", "ERROR")
         console.log(f"Model used: {model_name}", "INFO")
@@ -8695,6 +8776,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
         console.log("===== [END MESSAGE] =====", "INFO")
         return
       elif isinstance(raw_reply, dict) and raw_reply.get("error") == "429":
+        await _stop_typing_now()
         await send_with_retry(message.channel, "Arona has hit the request limit. Please wait a moment and try again.")
         console.log("Received 429 from Gemini API", "ERROR")
         console.log(f"Model used: {model_name}", "INFO")
@@ -8702,6 +8784,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
         console.log("===== [END MESSAGE] =====", "INFO")
         return
       elif isinstance(raw_reply, dict) and raw_reply.get("error") == "context_too_large":
+        await _stop_typing_now()
         await send_with_retry(message.channel, "The conversation context is too long for Arona to process right now. Try starting a new conversation, or scroll up and delete some long messages and attachments to free up space!")
         console.log("Returned context_too_large to user (TPM limit on all keys)", "WARN")
         console.log("===== [END MESSAGE] =====", "INFO")
@@ -8716,6 +8799,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
         # {"error": ..., "details": ...} JSON pasted into the channel.
         _err_code = raw_reply.get("error")
         _err_detail = str(raw_reply.get("details") or "")
+        await _stop_typing_now()
         if _err_code in ("400", "401", "403"):
           await send_with_retry(message.channel, "Arona's API keys were all rejected by Google, so she couldn't answer. Check `!arona listkeys` and re-add valid key(s) with `!arona addkey`.")
         elif _err_code in ("attempt_limit_exceeded", "max_attempts_exceeded"):
@@ -8773,12 +8857,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
       # more trigger_typing() while/around the send (e.g. during file upload or long-message
       # splitting), which re-shows "typing..." with nothing left to cancel it. Stopping first
       # guarantees no further typing pulses race with the actual message delivery.
-      _stop_typing.set()
-      _typing_task.cancel()
-      try:
-        await _typing_task
-      except asyncio.CancelledError:
-        pass
+      await _stop_typing_now()
 
       # Split long messages properly
       _sent_reply_msg = await send_content_or_file(message.channel, reply, is_reply=not is_dm, reply_to=reply_to, message=message)
@@ -8852,12 +8931,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
     except:
       pass
   finally:
-    _stop_typing.set()
-    _typing_task.cancel()
-    try:
-      await _typing_task
-    except asyncio.CancelledError:
-      pass
+    await _stop_typing_now()
     # Clean up overload status message on any exit path (including cancellation).
     # create_task escapes the cancellation scope so the delete always completes.
     _overload_ch = message.channel.id if message is not None else None
@@ -9157,6 +9231,7 @@ async def on_message(message):
       "- `!arona tracking opt-out`: Stop presence tracking and delete your stored game history\n"
       "- `!arona tracking opt-in`: Resume presence tracking for new game sessions\n"
       "- `!arona addkey`: Add your own Gemini API key(s) via an embed/modal — no daily limit, runs on a better model\n"
+      "- `!arona endpoint`: Chat through your own OpenAI-compatible endpoint (`!arona endpoint remove` to go back)\n"
       "- `!arona listkeys`: View your saved keys (ephemeral, only you can see)\n"
       "- `!arona model`: Choose which Gemini model Arona uses for you (BYOK only)\n"
       "- `!arona removekey <index>`: Remove a key by its index from `!arona listkeys`\n"
@@ -9439,6 +9514,18 @@ async def on_message(message):
         await send_with_retry(message.channel, "Arona don't have permission to send embeds in this channel.")
       else:
         await send_with_retry(message.channel, "Failed to send the addkey embed. Please try again later.")
+    return
+
+  if message.content.lower().strip() == "!arona endpoint remove":
+    removed = apikeys.remove_endpoint(resolve_id(message.author.id))
+    await send_with_retry(message.channel, "Endpoint removed, Arona is back on Gemini." if removed else "You have no custom endpoint.")
+    return
+
+  if message.content.lower().strip() == "!arona endpoint" or (
+      message.content.lower().strip() == "!arona model" and apikeys.get_endpoint(resolve_id(message.author.id))):
+    console.log(f"User {message.author.display_name} used !arona endpoint", "INFO")
+    _e_view = EndpointView(message.author.id)
+    await send_with_retry(message.channel, embed=_e_view.build_embed(), view=_e_view)
     return
 
   if message.content.lower() == "!arona listkeys":

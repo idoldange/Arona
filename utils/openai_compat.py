@@ -54,7 +54,8 @@ class _PublicOnlyResolver(AbstractResolver):
 
 async def _request(method: str, url: str, key: str, body: dict | None, timeout: float) -> tuple[int, str]:
     """One HTTP request, through PROXY_URL (cf_worker.js) when set, else direct with SSRF checks."""
-    headers = {"Accept": "application/json"}
+    # identity: avoid br/gzip responses the bot would need extra decoders for
+    headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     proxy = (os.getenv("PROXY_URL") or "").strip()
@@ -267,6 +268,39 @@ async def send(endpoint: dict, payload: dict, attempts: int = 3) -> Response:
     return Response(status, error)
 
 
+_NON_CHAT = ("embed", "whisper", "tts", "transcri", "moderation", "rerank", "dall-e", "image-gen")
+_MODALITIES = (("vision", "image"), ("audio", "audio"), ("pdf", "file"), ("video", "video"))
+
+
+def _caps_from_info(info: dict) -> dict:
+    """Capabilities from OpenRouter-style metadata; defaults when the provider sends none."""
+    caps = dict(DEFAULT_CAPS)
+    modalities = (info.get("architecture") or {}).get("input_modalities") or []
+    for cap, name in _MODALITIES:
+        caps[cap] = name in modalities
+    supported = info.get("supported_parameters")
+    if supported:
+        caps["tools"] = "tools" in supported
+    return caps
+
+
+async def list_models(base_url: str, key: str, limit: int = 500) -> tuple[dict, "str | None"]:
+    """GET {base_url}/models. Returns ({name: caps}, None) or ({}, reason)."""
+    try:
+        status, text = await _request("GET", base_url + "/models", key, None, 20)
+        if status != 200:
+            return {}, f"HTTP {status}: {_short(text, key)}"
+        data = json.loads(text)
+        items = data.get("data", []) if isinstance(data, dict) else data
+        models = {m["id"]: _caps_from_info(m) for m in items
+                  if m.get("id") and len(m["id"]) <= 100 and not any(x in m["id"].lower() for x in _NON_CHAT)}
+    except Exception as e:
+        return {}, _short(f"{type(e).__name__}: {e}", key)
+    if not models:
+        return {}, "the provider listed no chat models"
+    return dict(list(models.items())[:limit]), None
+
+
 async def probe(base_url: str, key: str, model: str) -> tuple["dict | None", "str | None"]:
     """Test one model. Returns (capabilities, None) or (None, reason)."""
     caps = dict(DEFAULT_CAPS)
@@ -279,12 +313,7 @@ async def probe(base_url: str, key: str, model: str) -> tuple["dict | None", "st
         resp = await send(endpoint, ping, attempts=1)
     if resp.status != 200:
         return None, f"HTTP {resp.status}: {await resp.text()}"
-    try:  # optional: OpenRouter-style modality metadata
-        status, text = await _request("GET", base_url + "/models", key, None, 20)
-        info = next(m for m in json.loads(text)["data"] if m.get("id") == model) if status == 200 else {}
-        modalities = (info.get("architecture") or {}).get("input_modalities") or []
-        for cap, name in (("vision", "image"), ("audio", "audio"), ("pdf", "file"), ("video", "video")):
-            caps[cap] = name in modalities
-    except Exception:
-        pass
+    models, _ = await list_models(base_url, key, limit=10_000)  # optional metadata
+    if model in models:
+        caps.update({c: models[model][c] for c, _ in _MODALITIES})
     return caps, None

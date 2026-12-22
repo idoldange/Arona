@@ -17,7 +17,7 @@
  */
 
 // Allowlist, so nothing that identifies the bot host is passed upstream.
-const FORWARDED_HEADERS = ["authorization", "content-type", "accept"];
+const FORWARDED_HEADERS = ["authorization", "content-type", "accept", "accept-encoding"];
 
 function fail(status, message) {
   return new Response(JSON.stringify({ error: { code: status, message: `proxy: ${message}` } }), {
