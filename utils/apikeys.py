@@ -261,7 +261,14 @@ def split_raw_keys(raw: str) -> list[str]:
     return [_clean(k) for k in raw.split(",") if _clean(k)]
 
 
-_MODEL_EXCLUDE = ("embedding", "tts", "image", "live", "audio", "native", "robotics", "computer-use", "learnlm", "aqa")
+_MODEL_EXCLUDE = (
+    "embedding", "tts", "image", "live", "audio", "native", "robotics",
+    "computer-use", "learnlm", "aqa",
+    # Non-chat Gemini models whose name doesn't contain the words above
+    "nano-banana",   # image generation
+    "transcribe",    # speech-to-text
+    "omni",          # omni-modal (image/audio output), not chat LLM
+)
 
 
 async def list_models(session: aiohttp.ClientSession, keys: list[str]) -> tuple["list[str] | None", "str | None"]:

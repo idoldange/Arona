@@ -74,9 +74,6 @@ MAX_FUNCTION_TURNS  = 100
 THINKING_MSG_DELAY  = 20                     # seconds before sending "thinking deeper" message
 INCLUDE_THOUGHT     = False
 
-# Route Gemini API requests through a Cloudflare Worker acting as a reverse proxy
-USE_CF_WORKER_PROXY = False
-
 SAFETY_SETTINGS = [
     {"category": "HARM_CATEGORY_HARASSMENT",         "threshold": "BLOCK_NONE"},
     {"category": "HARM_CATEGORY_HATE_SPEECH",        "threshold": "BLOCK_NONE"},

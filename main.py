@@ -211,7 +211,6 @@ if api_keys_json_str:
 WEATHER_API_KEY = os.getenv("WEATHER_API_KEY")
 KLIPY_API_KEY = os.getenv("KLIPY_API_KEY")
 GIPHY_API_KEY = os.getenv("GIPHY_API_KEY")
-CF_WORKER_URL = os.getenv("CF_WORKER_URL")  # optional Cloudflare Worker proxy in front of the Gemini API — only used when USE_CF_WORKER_PROXY (config.py) is True
 
 # Cache for resolved GIF/link-attachment fetches (see "§ LINK-BASED MEDIA AUTO-PARSING"
 # below). These should be set in config.py — `from config import *` above already pulled
@@ -5126,12 +5125,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
   global GEMINI_API_KEY
 
   keys = GEMINI_API_KEY
-  # Direct to Google by default; routed through a Cloudflare Worker reverse proxy
-  # instead when USE_CF_WORKER_PROXY is on and CF_WORKER_URL (.env) is set. The worker
-  # is expected to mirror the real API's path/header contract — see cf_worker.js.
-  base_url = (
-    CF_WORKER_URL.rstrip("/") if (USE_CF_WORKER_PROXY and CF_WORKER_URL) else "https://generativelanguage.googleapis.com"
-  ) + "/v1beta"
+  base_url = "https://generativelanguage.googleapis.com/v1beta"
   # BYOK gets its own key-rotation identity and its own remembered-index state
   # (_BYOK_LAST_WORKING_KEY_INDEX), kept fully separate from the shared free-key pool's
   # _LAST_WORKING_KEY_INDEX so a BYOK request never resets the free pool's remembered
