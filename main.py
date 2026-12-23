@@ -642,10 +642,41 @@ _view_part_ids: Dict[str, set] = {}
 _pending_call_sig: Dict[str, str] = {}
 
 # Rapid follow-up merge: track in-flight handle_message tasks per (channel_id, user_id)
-# If a second message arrives <1s after the first (same user, same channel, bot hasn't replied),
-# the in-flight task is cancelled and both messages are merged into one Gemini request.
+# If a second message arrives soon after the first (same user, same channel, bot hasn't
+# replied yet and hasn't entered a tool loop), the in-flight task is cancelled and both
+# messages are merged into one Gemini request.
 _active_tasks: Dict[Tuple[int, int], asyncio.Task] = {}
 _task_msgs: Dict[Tuple[int, int], List[Any]] = {}  # accumulated discord.Message objects
+
+
+class _FollowupState:
+  """Live state of one handled request, used to queue same-user follow-ups into its tool loop."""
+  __slots__ = ("in_tool_loop", "phase", "pending_followups", "task")
+
+  def __init__(self):
+    self.in_tool_loop = False
+    self.phase = "idle"
+    self.pending_followups: List[dict] = []
+    self.task = None
+
+  def add_followup(self, text: str, attachments: list | None = None, message=None, call_kwargs: dict | None = None):
+    self.pending_followups.append({
+      "text": text,
+      "attachments": list(attachments or []),
+      "message": message,
+      "call_kwargs": call_kwargs,
+    })
+
+  def pop_pending(self) -> List[dict]:
+    batch = self.pending_followups
+    self.pending_followups = []
+    return batch
+
+
+# Per-(channel_id, user_id) live request state, and per-channel FIFO locks so messages
+# from different users in the same channel queue instead of running in parallel.
+_active_states: Dict[Tuple[int, int], _FollowupState] = {}
+_channel_locks: Dict[int, asyncio.Lock] = {}
 
 # In-flight message lock: counts EVERY running handle_message call (all channels/users, plus
 # slash commands). `stop` waits until the count is back to 0 so a shutdown never cuts a reply
@@ -4653,7 +4684,7 @@ def _affection_scope(message):
     return None
 
 
-async def ask_gemini(model_name: str = None, text: str = "", attachments: list = None, temperature: float = None, max_retries: int = None, max_attempts: int = None, sys_prompt: bool = True, timeout: int = None, custom_sys_prompt:str=None, msg_history="", enable_functions: bool = True, max_function_turns: int = None, level: str = None, message: discord.Message = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", allow_model_override: bool = False) -> dict:
+async def ask_gemini(model_name: str = None, text: str = "", attachments: list = None, temperature: float = None, max_retries: int = None, max_attempts: int = None, sys_prompt: bool = True, timeout: int = None, custom_sys_prompt:str=None, msg_history="", enable_functions: bool = True, max_function_turns: int = None, level: str = None, message: discord.Message = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", allow_model_override: bool = False, followup_state=None) -> dict:
   """
   Send a prompt to the Gemini API with smart key fallback.
 
@@ -4803,6 +4834,7 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
       thinking_budget=thinking_budget,
       rules=rules,
       safety_note=safety_note,
+      followup_state=followup_state,
     )
 
   def build_payload(model: str = model_name) -> dict:
@@ -5111,7 +5143,7 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
   
   return result
 
-async def _ask_gemini_with_functions(model_name: str, text: str, attachments, temperature: float, max_retries: int, sys_prompt: bool, timeout: int, custom_sys_prompt: str, msg_history, max_function_turns: int, level: str = None, message: Union[discord.Message, None] = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", max_attempts: int = None, attempt_budget: dict = None, endpoint: dict | None = None) -> dict:
+async def _ask_gemini_with_functions(model_name: str, text: str, attachments, temperature: float, max_retries: int, sys_prompt: bool, timeout: int, custom_sys_prompt: str, msg_history, max_function_turns: int, level: str = None, message: Union[discord.Message, None] = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", max_attempts: int = None, attempt_budget: dict = None, endpoint: dict | None = None, followup_state=None) -> dict:
   """
   Handle function calls from the Gemini model.
 
@@ -5282,6 +5314,33 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           console.log(f"Failed deleting func_msg notice: {e}", "WARN")
           break
 
+  async def _inject_pending_followups_into_history():
+    """Append queued same-user follow-up message(s) as one new user turn.
+    Existing model/tool-call turns in history are kept intact."""
+    if followup_state is None:
+      return False
+    batch = followup_state.pop_pending()
+    if not batch:
+      return False
+    parts = []
+    texts = []
+    for item in batch:
+      atts = item.get("attachments") or []
+      if atts:
+        try:
+          parts.extend(await discord_attachment_to_parts(atts, text=True))
+        except Exception as e:
+          console.log(f"[FOLLOWUP] Failed to convert follow-up attachment(s): {e}", "WARN")
+      if item.get("text"):
+        texts.append(item["text"])
+    if texts:
+      parts.append({"text": "\n\n".join(texts)})
+    if not parts:
+      return False
+    history.append({"role": "user", "parts": parts})
+    console.log(f"[FOLLOWUP] Injected {len(batch)} queued follow-up message(s) as a new user turn (history={len(history)})", "INFO")
+    return True
+
   tools = get_gemini_tools(message, model_name)
   if endpoint:  # escalate switches between Gemini models
     for group in tools:
@@ -5291,6 +5350,8 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
   try:
     while turn_count < max_function_turns:
       turn_count += 1
+      if followup_state is not None:
+        followup_state.phase = "model"
       if turn_count > 1:
         current_attachments = None  # Only send attachments on first turn
         current_text = None  # Clear text on subsequent turns
@@ -6434,6 +6495,8 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
       text_parts = [clean_gemini_response(p.get("text", ""), history[:-1]) for p in parts_list if p.get("text", "").strip() and not p.get("thought", False)]
       text_parts = [t for t in text_parts if t]  # drop empty after cleaning
       has_func_call = any("functionCall" in p for p in parts_list)
+      if has_func_call and followup_state is not None:
+        followup_state.in_tool_loop = True
       if has_func_call and text_parts and message and not gemini_ws.is_voice_session:
         combined_text = "\n".join(text_parts).strip()
         combined_text = affection.parse_and_apply_mood_tag(combined_text, user_id=_affection_uid(message), scope=_affection_scope(message), turn_id=getattr(message, "id", None))
@@ -6515,9 +6578,13 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
         
           if typing_pause_event is not None:
             typing_pause_event.set()
+          if followup_state is not None:
+            followup_state.phase = "tool"
           try:
             func_result = await execute_function(func_name, func_args, message)
           finally:
+            if followup_state is not None:
+              followup_state.phase = "model"
             if typing_pause_event is not None:
               typing_pause_event.clear()
 
@@ -6584,6 +6651,10 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           )}]
         })
 
+      # After this round's model output and any tool executions are complete, inject any
+      # same-user follow-up messages queued while we were working.
+      _injected_followup = await _inject_pending_followups_into_history()
+
       if escalate_thinking_level:
         # Clean up any "Executing function..." notices before recursing — this branch
         # returns early and would otherwise skip the cleanup block below, leaking messages.
@@ -6614,6 +6685,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           typing_pause_event=typing_pause_event,
           level=escalate_thinking_level,
           allow_model_override=True,
+          followup_state=followup_state,
         )
   
             
@@ -6623,7 +6695,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
         current_attachments = None
         # Force exit after next turn
         # max_function_turns = turn_count + 1 no need
-      elif not has_calls:
+      elif not has_calls and not _injected_followup:
         # clean up and exit
         if 'func_msg' in locals() and func_msg:
           asyncio.create_task(_delete_func_msg(func_msg))
@@ -6632,6 +6704,9 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
           history.pop()
         return response
       else:
+        # Either the model called tools, or we injected a queued follow-up after its
+        # response — continue the loop. If we injected a follow-up, the model's current
+        # (no-tool) turn is kept in history so the next request sees it plus the follow-up.
         current_text = None
         current_attachments = None
       
@@ -6643,6 +6718,9 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
       history.pop()
     return response
   finally:
+    if followup_state is not None:
+      followup_state.in_tool_loop = False
+      followup_state.phase = "idle"
     # Guaranteed cleanup: no matter which path we exit through (normal
     # completion, early `return {...}` on error/safety-block, or an
     # uncaught exception from execute_function/the API call), any
@@ -8163,6 +8241,58 @@ async def _extract_link_attachments(text: str, existing_urls: set) -> list:
 
 
 
+def _get_channel_lock(channel_id) -> asyncio.Lock:
+  lock = _channel_locks.get(channel_id)
+  if lock is None:
+    lock = asyncio.Lock()
+    _channel_locks[channel_id] = lock
+  return lock
+
+
+async def _handle_message_channel_serialized(channel_id, followup_state, message, call_kwargs):
+  """Run handle_message under this channel's FIFO lock so different users queue instead of running in parallel."""
+  lock = _get_channel_lock(channel_id)
+  async with lock:
+    return await handle_message(message, followup_state=followup_state, **call_kwargs)
+
+
+def _requeue_leftover_followups(followup_state):
+  """If a request ended without consuming queued follow-ups, run them as normal queued requests."""
+  if followup_state is None:
+    return
+  leftover = followup_state.pop_pending()
+  if not leftover:
+    return
+  for item in leftover:
+    try:
+      msg = item.get("message")
+      call_kwargs = item.get("call_kwargs")
+      if msg is None or call_kwargs is None:
+        continue
+      channel_id = msg.channel.id
+      key = (channel_id, msg.author.id)
+      state = _FollowupState()
+      task = asyncio.create_task(_handle_message_channel_serialized(channel_id, state, msg, call_kwargs))
+      state.task = task
+      _active_states[key] = state
+      tracked = isinstance(msg.channel, discord.DMChannel) or channel_id in ACTIVE_CHANNELS
+      if tracked:
+        _active_tasks[key] = task
+        _task_msgs[key] = [msg]
+
+      def _on_requeued_done(t, _key=key, _state=state):
+        if _active_states.get(_key) is _state:
+          _active_states.pop(_key, None)
+        if _active_tasks.get(_key) is t:
+          _active_tasks.pop(_key, None)
+          _task_msgs.pop(_key, None)
+
+      task.add_done_callback(_on_requeued_done)
+      console.log(f"[FOLLOWUP] Re-queued leftover follow-up from {getattr(msg.author, 'display_name', '?')} in channel {channel_id}", "WARN")
+    except Exception as e:
+      console.log(f"[FOLLOWUP] Failed to re-queue leftover follow-up: {e}", "ERROR")
+
+
 async def handle_message(*args, **kwargs):
   """Counts this call as in-flight (see _wait_for_inflight_messages), then runs the real handler.
   The decrement is in `finally`, so errors and cancellations (rapid follow-up merge) are counted out too."""
@@ -8178,7 +8308,7 @@ async def handle_message(*args, **kwargs):
       _inflight_idle.set()
 
 
-async def _handle_message_impl(message, user_input=None, attachments=None, reply_to=None, context_message=None, is_dm=False, special_rules=None, safety_note=None, on_permission_error=None):
+async def _handle_message_impl(message, user_input=None, attachments=None, reply_to=None, context_message=None, is_dm=False, special_rules=None, safety_note=None, on_permission_error=None, followup_state=None):
   """
   Handles an incoming message from Discord.
   
@@ -8732,7 +8862,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
         console.log("===== [END MESSAGE] =====", "INFO")
         return
 
-      raw_reply = await ask_gemini(model_name, reply_text, attachments=gemini_attachments, sys_prompt=True, msg_history=history, temperature=temperature, timeout=60000, enable_functions=True, message=message, typing_pause_event=_pause_typing, rules=special_rules, level="low", safety_note=safety_note, allow_model_override=True)
+      raw_reply = await ask_gemini(model_name, reply_text, attachments=gemini_attachments, sys_prompt=True, msg_history=history, temperature=temperature, timeout=60000, enable_functions=True, message=message, typing_pause_event=_pause_typing, rules=special_rules, level="low", safety_note=safety_note, allow_model_override=True, followup_state=followup_state)
 
       if not (isinstance(raw_reply, dict) and raw_reply.get("error")):
         apikeys.increment_quota(resolve_id(message.author.id))
@@ -8931,6 +9061,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
     except:
       pass
   finally:
+    _requeue_leftover_followups(followup_state)
     await _stop_typing_now()
     # Clean up overload status message on any exit path (including cancellation).
     # create_task escapes the cancellation scope so the delete always completes.
@@ -10211,9 +10342,20 @@ async def on_message(message):
   key = (message.channel.id, message.author.id)
   now_ts = message.created_at.timestamp()
 
+  # Same-user follow-up while the active request is already inside a tool loop:
+  # do NOT cancel it — queue the message and inject it as a new user turn once the
+  # current model generation / tool execution finishes (keeping prior tool calls).
+  _active_state_for_key = _active_states.get(key)
+  _should_inject_into_active = bool(
+    _active_state_for_key is not None
+    and _active_state_for_key.in_tool_loop
+    and _active_state_for_key.task is not None
+    and not _active_state_for_key.task.done()
+  )
+
   # Check for an in-flight task from the same user in the same channel
   merged_msgs = [message]
-  if _is_tracked_channel:
+  if _is_tracked_channel and not _should_inject_into_active:
     prev_task = _active_tasks.get(key)
     if prev_task and not prev_task.done():
       prev_msgs = _task_msgs.get(key, [])
@@ -10252,7 +10394,35 @@ async def on_message(message):
     call_kwargs["user_input"] = _msg_text_with_ref(message) or None
     if forwarded_atts:
       call_kwargs["attachments"] = forwarded_atts
-  
+
+  if _should_inject_into_active:
+    _state = _active_states.get(key)
+    if _state is not None and _state.in_tool_loop and _state.task is not None and not _state.task.done():
+      _fu_content = call_kwargs.get("user_input") or _msg_text_with_ref(message)
+      _fu_context = ""
+      if context_message is not None:
+        try:
+          _fu_ref_author = getattr(context_message.author, "display_name", "Unknown")
+          _fu_ref_text = getattr(context_message, "content", "") or ""
+          _fu_context = f"(Referencing to {_fu_ref_author}: {_fu_ref_text[:200]}{'...' if len(_fu_ref_text) > 200 else ''})"
+        except Exception:
+          _fu_context = ""
+      _fu_atts = list(call_kwargs.get("attachments") or (list(getattr(message, "attachments", []) or []) + forwarded_atts))
+      _fu_att_lines = [f"{getattr(a, 'filename', 'attachment')}: {getattr(a, 'url', '')}" for a in _fu_atts if getattr(a, "url", "")]
+      _fu_text = (
+        "== Follow-up message received while you were working ==\n"
+        f"Time (UTC): {time_utc()}\n"
+        f"User: {message.author.display_name}\n"
+        + (f"Reply context: {_fu_context}\n" if _fu_context else "")
+        + (f"Attachment URLs: {', '.join(_fu_att_lines)}\n" if _fu_att_lines else "")
+        + "## USER INPUT\n"
+        + f"{message.author.display_name}: {_fu_content}"
+      )
+      _state.add_followup(_fu_text, attachments=_fu_atts, message=message, call_kwargs=call_kwargs)
+      console.log(f"[FOLLOWUP] Queued follow-up from {message.author.display_name} into active tool loop (channel {message.channel.id}, {len(_state.pending_followups)} pending)", "INFO")
+      return
+    # Active request ended right before we could queue it — fall through to normal dispatch.
+
   can_send = not message.guild or message.channel.permissions_for(message.guild.me).send_messages
   if not started:
     console.log(f"[BOOT] Message from {message.author.display_name} arrived before boot finished; holding reply", "WARN")
@@ -10265,22 +10435,27 @@ async def on_message(message):
       channel_name = getattr(message.channel, 'name', 'DM')
       console.log(f"Arona does not have permission to send messages in {channel_name}", "WARN")
     return
-  if can_send:
-      task = asyncio.create_task(handle_message(merged_msgs[-1], **call_kwargs))
-  else:
-      channel_name = getattr(message.channel, 'name', 'DM')
-      console.log(f"Arona does not have permission to send messages in {channel_name}", "WARN")
-      
+  if not can_send:
+    channel_name = getattr(message.channel, 'name', 'DM')
+    console.log(f"Arona does not have permission to send messages in {channel_name}", "WARN")
+    return
+
+  _followup_state = _FollowupState()
+  task = asyncio.create_task(_handle_message_channel_serialized(message.channel.id, _followup_state, merged_msgs[-1], call_kwargs))
+  _followup_state.task = task
+  _active_states[key] = _followup_state
   if _is_tracked_channel:
     _active_tasks[key] = task
     _task_msgs[key] = merged_msgs
 
-    def _on_task_done(t, _key=key):
-      if _active_tasks.get(_key) is t:
-        _active_tasks.pop(_key, None)
-        _task_msgs.pop(_key, None)
+  def _on_task_done(t, _key=key, _state=_followup_state):
+    if _active_states.get(_key) is _state:
+      _active_states.pop(_key, None)
+    if _active_tasks.get(_key) is t:
+      _active_tasks.pop(_key, None)
+      _task_msgs.pop(_key, None)
 
-    task.add_done_callback(_on_task_done)
+  task.add_done_callback(_on_task_done)
 
 @client.event
 
