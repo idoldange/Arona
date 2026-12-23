@@ -254,6 +254,8 @@ def delete_all(user_id: int):
         c.execute("DELETE FROM user_quota WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM user_model_pref WHERE user_id=?", (user_id,))
     remove_endpoint(user_id)
+    from utils import gen_settings  # imported here: gen_settings imports this module
+    gen_settings.delete(user_id)
 
 
 def get_model_pref(user_id: int) -> "str | None":

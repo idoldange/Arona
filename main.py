@@ -81,7 +81,7 @@ from utils.scheduler import *
 from utils.memory import memory
 from affection import special as _special
 from utils.migration_keys import get_or_create_key, reset_key, resolve_id, link_account, unlink_account, is_linked, delete_key
-from utils import apikeys, openai_compat
+from utils import apikeys, openai_compat, gen_settings
 from utils.discord_ui_apikeys import build_addkey_embed, build_listkeys_embed, ModelSelectView, EndpointView
 from utils.discord_ui_affection import build_bond_embed, AffectionView
 server_start_time = time.time()
@@ -4812,8 +4812,12 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
     # A user's own OpenAI-compatible endpoint serves their chat turns only; internal
     # helpers (allow_model_override=False) stay on Gemini.
     endpoint = apikeys.get_endpoint(byok_user_id) if (byok_user_id and allow_model_override) else None
+    # `!arona settings`: chat turns of users allowed to use it
+    user_settings = (gen_settings.get(byok_user_id)
+                     if allow_model_override and byok_user_id and (use_byok_models or endpoint) else {})
     return await _ask_gemini_with_functions(
       endpoint=endpoint,
+      user_settings=user_settings,
       model_name=model_name,
       text=text,
       attachments=attachments,
@@ -5143,7 +5147,7 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
   
   return result
 
-async def _ask_gemini_with_functions(model_name: str, text: str, attachments, temperature: float, max_retries: int, sys_prompt: bool, timeout: int, custom_sys_prompt: str, msg_history, max_function_turns: int, level: str = None, message: Union[discord.Message, None] = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", max_attempts: int = None, attempt_budget: dict = None, endpoint: dict | None = None, followup_state=None) -> dict:
+async def _ask_gemini_with_functions(model_name: str, text: str, attachments, temperature: float, max_retries: int, sys_prompt: bool, timeout: int, custom_sys_prompt: str, msg_history, max_function_turns: int, level: str = None, message: Union[discord.Message, None] = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", max_attempts: int = None, attempt_budget: dict = None, endpoint: dict | None = None, user_settings: dict | None = None, followup_state=None) -> dict:
   """
   Handle function calls from the Gemini model.
 
@@ -5216,6 +5220,8 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
     # One key, no rotation, no model ladder, no free-pool fallback.
     keys, num_own_keys, using_own_keys, use_byok_models = [endpoint["key"]], 0, False, False
     model_name, _pinned_active = endpoint["model"], False
+  user_settings = user_settings or {}
+  _show_reasoning = user_settings.get("show_reasoning")  # None = default, "on", "off"
 
   # BYOK requests use their own model ladder (config.BYOK_*); free-tier requests keep the
   # shared ladder. Reassigned to the shared ladder below if this BYOK request falls back
@@ -5256,7 +5262,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
     return text
 
   async def _send_thought_attachment(thought_text: str, elapsed_s: int | None = None):
-    if not thought_text or not message or gemini_ws.is_voice_session:
+    if not thought_text or not message or gemini_ws.is_voice_session or _show_reasoning == "off":
       return
     try:
       filename = "thought.md"
@@ -5442,6 +5448,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
         }
       elif model_name == _default_model:
         payload["generationConfig"]["thinkingConfig"] = {"includeThoughts": INCLUDE_THOUGHT}
+      gen_settings.apply(payload, user_settings, model_name, bool(endpoint), not _disable_thinking, bool(malformed_retries))
       
       if sys_prompt:
         if custom_sys_prompt and custom_sys_prompt.strip():
@@ -5662,7 +5669,8 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
               try:
                 parts = response.get("candidates", [])[0].get("content", {}).get("parts", [])
                 thought_parts = [p.get("text", "") for p in parts if p.get("thought") is True]
-                if thought_parts and _think_elapsed >= 10 and message and not gemini_ws.is_voice_session:
+                if (thought_parts and message and not gemini_ws.is_voice_session and _show_reasoning != "off"
+                    and (_show_reasoning == "on" or _think_elapsed >= 10)):
                   thought_content = _mark_truncated_thought("\n\n".join(thought_parts).strip())
                   if thought_content:
                     elapsed_s = int(_think_elapsed)
@@ -5675,7 +5683,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
                     try:
                       # Send the file — the attachment must stay on the message for the preview link to work
                       sent_thought = None
-                      if elapsed_s > THINKING_MSG_DELAY:
+                      if _show_reasoning == "on" or elapsed_s > THINKING_MSG_DELAY:
                         sent_thought = await message.channel.send(
                           content=f"-# <:rag:1484030895441711284> Thought for {elapsed_s}s",
                           file=thought_file
@@ -5810,7 +5818,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
               continue
           
             if resp.status == 400:
-              if "thinking" in body_text.lower() and "not supported" in body_text.lower():
+              if "thinking" in body_text.lower() and ("not supported" in body_text.lower() or "unsupported" in body_text.lower()):
                 # Happens right after a 429/503 fallback switches model_name to a model
                 # (e.g. RATE_LIMIT_MODEL) that doesn't support thinkingLevel/thinkingBudget.
                 # The payload was built before the switch and still carries the old
@@ -6449,7 +6457,7 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
             history.append({"role": "model", "parts": parts_list})
             thought_parts = [p.get("text", "").strip() for p in parts_list if p.get("thought", False)]
             thought_content = _mark_truncated_thought("\n\n".join([t for t in thought_parts if t]).strip())
-            if thought_content:
+            if thought_content and _show_reasoning != "on":  # "on" already sent it above
               await _send_thought_attachment(thought_content)
           else:
             # Truly empty — roll back and retry the same user turn
@@ -9363,6 +9371,7 @@ async def on_message(message):
       "- `!arona tracking opt-in`: Resume presence tracking for new game sessions\n"
       "- `!arona addkey`: Add your own Gemini API key(s) via an embed/modal — no daily limit, runs on a better model\n"
       "- `!arona endpoint`: Chat through your own OpenAI-compatible endpoint (`!arona endpoint remove` to go back)\n"
+      "- `!arona settings`: Reasoning level, showing reasoning, temperature, max output\n"
       "- `!arona listkeys`: View your saved keys (ephemeral, only you can see)\n"
       "- `!arona model`: Choose which Gemini model Arona uses for you (BYOK only)\n"
       "- `!arona removekey <index>`: Remove a key by its index from `!arona listkeys`\n"
@@ -9657,6 +9666,15 @@ async def on_message(message):
     console.log(f"User {message.author.display_name} used !arona endpoint", "INFO")
     _e_view = EndpointView(message.author.id)
     await send_with_retry(message.channel, embed=_e_view.build_embed(), view=_e_view)
+    return
+
+  if message.content.lower().strip() == "!arona settings":
+    _s_uid = resolve_id(message.author.id)
+    if not (apikeys.has_own_key(_s_uid) or apikeys.get_endpoint(_s_uid) or message.author.id in ADMINS):
+      await send_with_retry(message.channel, "`!arona settings` needs your own key (`!arona addkey`) or endpoint (`!arona endpoint`).")
+      return
+    _s_view = gen_settings.SettingsView(message.author.id)
+    await send_with_retry(message.channel, embed=_s_view.build_embed(), view=_s_view)
     return
 
   if message.content.lower() == "!arona listkeys":

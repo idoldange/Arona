@@ -189,6 +189,11 @@ def to_openai(payload: dict, model: str, caps: dict) -> dict:
     temperature = (payload.get("generationConfig") or {}).get("temperature")
     if temperature is not None:
         body["temperature"] = temperature
+    config = payload.get("generationConfig") or {}
+    if config.get("maxOutputTokens"):
+        body["max_tokens"] = config["maxOutputTokens"]
+    if config.get("reasoningEffort"):
+        body["reasoning_effort"] = config["reasoningEffort"]
     if use_tools:
         tools = [{"type": "function", "function": {
                     "name": d["name"], "description": d.get("description", ""),
@@ -247,6 +252,22 @@ def _short(text: str, key: str) -> str:
     return (text.replace(key, "***") if key else text)[:300]
 
 
+def _adjust(body: dict, error: str) -> bool:
+    """Change one optional parameter after a rejection. False when nothing is left to change."""
+    if "max_tokens" in body and "max_completion_tokens" in error:  # OpenAI reasoning models
+        body["max_completion_tokens"] = body.pop("max_tokens")
+    elif body.get("reasoning_effort") == "xhigh":
+        body["reasoning_effort"] = "high"
+    elif "reasoning_effort" in body:
+        del body["reasoning_effort"]
+    elif "max_tokens" in body or "max_completion_tokens" in body:
+        body.pop("max_tokens", None)
+        body.pop("max_completion_tokens", None)
+    else:
+        return False
+    return True
+
+
 async def send(endpoint: dict, payload: dict, attempts: int = 3) -> Response:
     """endpoint = {"base_url", "key", "model", "caps"}. Never raises (except cancellation)."""
     key = endpoint.get("key") or ""
@@ -255,6 +276,10 @@ async def send(endpoint: dict, payload: dict, attempts: int = 3) -> Response:
         try:
             body = to_openai(payload, endpoint["model"], endpoint["caps"])
             status, text = await _request("POST", endpoint["base_url"] + "/chat/completions", key, body, REQUEST_TIMEOUT)
+            for _ in range(3):  # adjust parameters this provider/model rejects
+                if status not in (400, 422) or not _adjust(body, text):
+                    break
+                status, text = await _request("POST", endpoint["base_url"] + "/chat/completions", key, body, REQUEST_TIMEOUT)
             if status == 200:
                 return Response(200, from_openai(json.loads(text)))
             error = _short(text, key)
