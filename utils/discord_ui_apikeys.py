@@ -262,9 +262,9 @@ class EndpointModal(discord.ui.Modal, title="Custom OpenAI-compatible endpoint")
         working = {m: caps for m, (caps, _) in zip(names, results) if caps}
         lines = [f"`{m}`: {reason[:300]}" for m, (caps, reason) in zip(names, results) if not caps]
         if working:
-            apikeys.set_endpoint(user_id, base_url, key, working)
+            apikeys.add_endpoint(user_id, base_url, key, working)
             lines.insert(0, f"Saved {len(working)} model(s). Arona now chats through your endpoint.\n"
-                            "Use `!arona endpoint` to switch model or set what it can read.")
+                            "Use `!arona endpoint` to switch model, add another endpoint, or go back to Gemini default.")
         else:
             lines.insert(0, "Nothing saved, no model answered:")
         await interaction.followup.send("\n".join(lines)[:2000], ephemeral=True)
@@ -285,7 +285,7 @@ class EndpointModal(discord.ui.Modal, title="Custom OpenAI-compatible endpoint")
             if reason.startswith(("HTTP 401", "HTTP 403")):
                 await interaction.followup.send(f"Nothing saved, the provider refused the key ({reason[:300]}).", ephemeral=True)
                 return
-        apikeys.set_endpoint(user_id, base_url, key, models)
+        apikeys.add_endpoint(user_id, base_url, key, models)
         note = (f"Active: `{working}`." if working else
                 f"None of the first models answered ({str(reason)[:200]}), so pick one that works.")
         view = EndpointView(interaction.user.id)
@@ -294,14 +294,16 @@ class EndpointModal(discord.ui.Modal, title="Custom OpenAI-compatible endpoint")
 
 
 class EndpointView(discord.ui.View):
-    """Settings for one user's endpoint: active model and its capabilities."""
+    """Manage a user's endpoint profiles: active endpoint/Gemini default, model, caps."""
 
     def __init__(self, discord_user_id: int):
         super().__init__(timeout=300)
         self.discord_user_id = discord_user_id
         self.user_id = resolve_id(discord_user_id)
+        self.page = 0
         ep = apikeys.get_endpoint(self.user_id)
-        self.page = ep["models"].index(ep["model"]) // MODEL_PAGE_SIZE if ep else 0
+        if ep and ep["models"]:
+            self.page = ep["models"].index(ep["model"]) // MODEL_PAGE_SIZE if ep["model"] in ep["models"] else 0
         self._rebuild()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -310,64 +312,117 @@ class EndpointView(discord.ui.View):
             return False
         return True
 
+    @staticmethod
+    def _host(base_url: str) -> str:
+        return urlsplit(base_url).hostname or base_url
+
     def build_embed(self) -> discord.Embed:
         ep = apikeys.get_endpoint(self.user_id)
+        profiles = apikeys.list_endpoints(self.user_id)
         if ep:
             enabled = ", ".join(c for c, on in ep["caps"].items() if on) or "text only"
-            text = f"Host: `{urlsplit(ep['base_url']).hostname}`\nModel: `{ep['model']}`\nEnabled: {enabled}"
+            text = (f"Active: custom endpoint\nHost: `{self._host(ep['base_url'])}`\n"
+                    f"Model: `{ep['model']}`\nEnabled: {enabled}\n")
         else:
-            text = ("Not set, Arona uses Gemini. Add an OpenAI-compatible endpoint to chat through your own model.\n"
-                    "Your messages, channel context and Arona's memory of you are sent to that provider.")
-        return discord.Embed(title="Custom endpoint", description=text, color=discord.Color.blurple())
+            text = "Active: **Gemini default** — Arona uses Gemini with your normal key/quota.\n"
+        if profiles:
+            lines = []
+            for p in profiles[:15]:
+                marker = " (active)" if p["active"] else ""
+                lines.append(f"• `{self._host(p['base_url'])}` — `{p['model']}`{marker}")
+            text += "\nSaved endpoints:\n" + "\n".join(lines)
+            if len(profiles) > 15:
+                text += f"\n… and {len(profiles) - 15} more"
+        else:
+            text += ("\nNo saved endpoints. Add an OpenAI-compatible endpoint to chat through your own model.\n"
+                     "Your messages, channel context and Arona's memory of you are sent to that provider.")
+        return discord.Embed(title="Custom endpoints", description=text[:4000], color=discord.Color.blurple())
 
     def _rebuild(self):
         self.clear_items()
         ep = apikeys.get_endpoint(self.user_id)
+        profiles = apikeys.list_endpoints(self.user_id)
 
         async def open_modal(interaction):
             await interaction.response.send_modal(EndpointModal())
 
-        setup = discord.ui.Button(label="Set endpoint", style=discord.ButtonStyle.primary)
+        if profiles:
+            options = [discord.SelectOption(
+                label="Gemini default", value="default",
+                description="Turn off custom endpoint; keeps saved profiles",
+                default=(ep is None))]
+            for p in profiles[:24]:
+                desc = p["model"][:100]
+                if p["active"]:
+                    desc = ("Active · " + desc)[:100]
+                options.append(discord.SelectOption(
+                    label=self._host(p["base_url"])[:100], value=str(p["id"]),
+                    description=desc, default=p["active"]))
+            pick_active = discord.ui.Select(placeholder="Active endpoint", options=options)
+
+            async def switch(interaction):
+                val = pick_active.values[0]
+                if val == "default":
+                    apikeys.set_active_endpoint(self.user_id, None)
+                    self.page = 0
+                else:
+                    apikeys.set_active_endpoint(self.user_id, int(val))
+                    new_ep = apikeys.get_endpoint(self.user_id)
+                    self.page = (new_ep["models"].index(new_ep["model"]) // MODEL_PAGE_SIZE
+                                 if new_ep and new_ep["model"] in new_ep["models"] else 0)
+                await self._refresh(interaction)
+
+            pick_active.callback = switch
+            self.add_item(pick_active)
+
+        if ep:
+            pages = max(1, (len(ep["models"]) + MODEL_PAGE_SIZE - 1) // MODEL_PAGE_SIZE)
+            self.page = max(0, min(self.page, pages - 1))
+            start = self.page * MODEL_PAGE_SIZE
+            model = discord.ui.Select(placeholder=f"Active model (page {self.page + 1}/{pages})", options=[
+                discord.SelectOption(label=m[:100], value=str(i), default=(m == ep["model"]))
+                for i, m in enumerate(ep["models"][start:start + MODEL_PAGE_SIZE], start)])
+
+            async def pick(interaction):
+                apikeys.set_endpoint_model(self.user_id, ep["models"][int(model.values[0])], ep["id"])
+                await self._refresh(interaction)
+
+            model.callback = pick
+            self.add_item(model)
+
+            caps = discord.ui.Select(placeholder="What this model supports", min_values=0,
+                                     max_values=len(openai_compat.CAPABILITIES), options=[
+                discord.SelectOption(label=c, value=c, default=ep["caps"].get(c, False))
+                for c in openai_compat.CAPABILITIES])
+
+            async def set_caps(interaction):
+                apikeys.set_endpoint_caps(self.user_id, ep["model"], caps.values, ep["id"])
+                await self._refresh(interaction)
+
+            caps.callback = set_caps
+            self.add_item(caps)
+
+        if profiles:
+            delete_opts = [
+                discord.SelectOption(label=self._host(p["base_url"])[:100], value=str(p["id"]),
+                                     description=("Active · " + p["model"])[:100] if p["active"] else p["model"][:100])
+                for p in profiles[:25]]
+            delete = discord.ui.Select(placeholder="Delete a saved endpoint…", options=delete_opts)
+
+            async def remove(interaction):
+                apikeys.remove_endpoint(self.user_id, int(delete.values[0]))
+                self.page = 0
+                await self._refresh(interaction)
+
+            delete.callback = remove
+            self.add_item(delete)
+
+        setup = discord.ui.Button(label="Add endpoint", style=discord.ButtonStyle.primary)
         setup.callback = open_modal
         self.add_item(setup)
-        if not ep:
-            return
 
-        async def remove(interaction):
-            apikeys.remove_endpoint(self.user_id)
-            await self._refresh(interaction)
-
-        delete = discord.ui.Button(label="Remove", style=discord.ButtonStyle.danger)
-        delete.callback = remove
-        self.add_item(delete)
-
-        pages = (len(ep["models"]) + MODEL_PAGE_SIZE - 1) // MODEL_PAGE_SIZE
-        self.page = min(self.page, pages - 1)
-        start = self.page * MODEL_PAGE_SIZE
-        model = discord.ui.Select(placeholder=f"Active model (page {self.page + 1}/{pages})", options=[
-            discord.SelectOption(label=m[:100], value=str(i), default=(m == ep["model"]))
-            for i, m in enumerate(ep["models"][start:start + MODEL_PAGE_SIZE], start)])
-
-        async def pick(interaction):
-            apikeys.set_endpoint_model(self.user_id, ep["models"][int(model.values[0])])
-            await self._refresh(interaction)
-
-        model.callback = pick
-        self.add_item(model)
-
-        caps = discord.ui.Select(placeholder="What this model supports", min_values=0,
-                                 max_values=len(openai_compat.CAPABILITIES), options=[
-            discord.SelectOption(label=c, value=c, default=ep["caps"].get(c, False))
-            for c in openai_compat.CAPABILITIES])
-
-        async def set_caps(interaction):
-            apikeys.set_endpoint_caps(self.user_id, ep["model"], caps.values)
-            await self._refresh(interaction)
-
-        caps.callback = set_caps
-        self.add_item(caps)
-
-        if pages > 1:
+        if ep and len(ep["models"]) > MODEL_PAGE_SIZE:
+            pages = (len(ep["models"]) + MODEL_PAGE_SIZE - 1) // MODEL_PAGE_SIZE
             for label, step in (("Prev models", -1), ("Next models", 1)):
                 async def turn(interaction, step=step):
                     self.page += step

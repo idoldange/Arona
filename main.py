@@ -4684,6 +4684,52 @@ def _affection_scope(message):
     return None
 
 
+_CURRENT_MODEL_SENTINEL = "{{ARONA_CURRENT_MODEL}}"
+
+
+def _apply_current_model_to_payload(payload: dict, model_name: str) -> dict:
+  """Return a copy of payload with the Current-model placeholder filled in for the model
+  that is actually about to serve this request (including any mid-request fallback)."""
+  if not isinstance(payload, dict):
+    return payload
+  contents = payload.get("contents")
+  if not isinstance(contents, list):
+    return payload
+  label = str(model_name or "unknown")
+  new_contents = []
+  changed = False
+  for turn in contents:
+    if not isinstance(turn, dict):
+      new_contents.append(turn)
+      continue
+    parts = turn.get("parts")
+    if not isinstance(parts, list):
+      new_contents.append(turn)
+      continue
+    new_parts = []
+    turn_changed = False
+    for part in parts:
+      if isinstance(part, dict) and isinstance(part.get("text"), str) and _CURRENT_MODEL_SENTINEL in part["text"]:
+        new_part = dict(part)
+        new_part["text"] = part["text"].replace(_CURRENT_MODEL_SENTINEL, label)
+        new_parts.append(new_part)
+        turn_changed = True
+      else:
+        new_parts.append(part)
+    if turn_changed:
+      new_turn = dict(turn)
+      new_turn["parts"] = new_parts
+      new_contents.append(new_turn)
+      changed = True
+    else:
+      new_contents.append(turn)
+  if not changed:
+    return payload
+  new_payload = dict(payload)
+  new_payload["contents"] = new_contents
+  return new_payload
+
+
 async def ask_gemini(model_name: str = None, text: str = "", attachments: list = None, temperature: float = None, max_retries: int = None, max_attempts: int = None, sys_prompt: bool = True, timeout: int = None, custom_sys_prompt:str=None, msg_history="", enable_functions: bool = True, max_function_turns: int = None, level: str = None, message: discord.Message = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", allow_model_override: bool = False, followup_state=None) -> dict:
   """
   Send a prompt to the Gemini API with smart key fallback.
@@ -4938,8 +4984,9 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
           if budget["max"] >= 0 and budget["used"] >= budget["max"]:
             return None
           budget["used"] += 1
+        _send_payload = _apply_current_model_to_payload(payload, model)
         resp = await session.post(
-          url, headers=headers, json=payload, timeout=timeout
+          url, headers=headers, json=_send_payload, timeout=timeout
         )
         console.log(f"Raw response: {await resp.text()}", "DEBUG")
         return resp
@@ -5619,8 +5666,9 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
               # Charge the per-call request budget for this actual HTTP request. Also covers
               # the same-key 503 retries further down, which each issue another request.
               _attempt_budget["used"] += 1
-              resp = (await openai_compat.send(endpoint, payload) if endpoint
-                      else await session.post(url, json=payload, headers=headers, timeout=timeout))
+              _send_payload = _apply_current_model_to_payload(payload, model_name)
+              resp = (await openai_compat.send(endpoint, _send_payload) if endpoint
+                      else await session.post(url, json=_send_payload, headers=headers, timeout=timeout))
               if debug_enabled:
                 console.log(f"Raw response: {await resp.text()}", "DEBUG")
             finally:
@@ -8848,7 +8896,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
         + f"User: {message.author.display_name}\n"
         + (f"Author type: bot/app\n" if message.author.bot else "")
         + (f"Attachment URLs: {', '.join(f'`{att.url}`' for att in attachments)}\n" if attachments else "")
-        #+ f"Current model: {model_name}\n" too lazy to edit it after model fallback so nah
+        + f"Current model: {_CURRENT_MODEL_SENTINEL}\n"
         + f"{_affection_block}\n\n"
         + (_registry_block + "\n" if _registry_block else "")
         + (_todo_block + "\n" if _todo_block else "")
@@ -8895,7 +8943,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
       if isinstance(raw_reply, dict) and raw_reply.get("error") == "endpoint_error":
         _why = str(raw_reply.get("details") or "").split(":")[0]
         await _stop_typing_now()
-        await send_with_retry(message.channel, f"Your custom endpoint didn't answer ({_why}). Check `!arona endpoint`, or remove it with `!arona endpoint remove`.")
+        await send_with_retry(message.channel, f"Your custom endpoint didn't answer ({_why}). Check `!arona endpoint` to pick another endpoint or switch to Gemini default.")
         console.log("===== [END MESSAGE] =====", "INFO")
         return
       if isinstance(raw_reply, dict) and raw_reply.get("error") == "pinned_model_429":
@@ -9370,7 +9418,7 @@ async def on_message(message):
       "- `!arona tracking opt-out`: Stop presence tracking and delete your stored game history\n"
       "- `!arona tracking opt-in`: Resume presence tracking for new game sessions\n"
       "- `!arona addkey`: Add your own Gemini API key(s) via an embed/modal — no daily limit, runs on a better model\n"
-      "- `!arona endpoint`: Chat through your own OpenAI-compatible endpoint (`!arona endpoint remove` to go back)\n"
+      "- `!arona endpoint`: Manage custom OpenAI-compatible endpoints (add/switch/remove profiles, or go back to Gemini default)\n"
       "- `!arona settings`: Reasoning level, showing reasoning, temperature, max output\n"
       "- `!arona listkeys`: View your saved keys (ephemeral, only you can see)\n"
       "- `!arona model`: Choose which Gemini model Arona uses for you (BYOK only)\n"
@@ -9657,8 +9705,10 @@ async def on_message(message):
     return
 
   if message.content.lower().strip() == "!arona endpoint remove":
-    removed = apikeys.remove_endpoint(resolve_id(message.author.id))
-    await send_with_retry(message.channel, "Endpoint removed, Arona is back on Gemini." if removed else "You have no custom endpoint.")
+    _r_uid = resolve_id(message.author.id)
+    _r_ep = apikeys.get_endpoint(_r_uid)
+    removed = apikeys.remove_endpoint(_r_uid, _r_ep["id"]) if _r_ep else False
+    await send_with_retry(message.channel, "Endpoint removed, Arona is back on Gemini." if removed else "You have no active custom endpoint. Use `!arona endpoint` to manage saved endpoints.")
     return
 
   if message.content.lower().strip() == "!arona endpoint" or (

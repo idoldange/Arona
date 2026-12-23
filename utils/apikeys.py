@@ -44,59 +44,226 @@ def _conn():
         date TEXT PRIMARY KEY,
         message_count INTEGER DEFAULT 0
     )""")
-    c.execute("""CREATE TABLE IF NOT EXISTS user_endpoint (
+    c.execute("""CREATE TABLE IF NOT EXISTS user_endpoint_active (
         user_id INTEGER PRIMARY KEY,
-        base_url TEXT NOT NULL,
-        key_encrypted BLOB,
-        model TEXT NOT NULL
+        endpoint_id INTEGER NOT NULL
     )""")
-    c.execute("""CREATE TABLE IF NOT EXISTS user_endpoint_model (
-        user_id INTEGER,
-        model TEXT,
-        vision INTEGER, audio INTEGER, pdf INTEGER, video INTEGER, tools INTEGER,
-        PRIMARY KEY (user_id, model)
-    )""")
+    _ensure_endpoint_schema(c)
     return c
 
 
-def set_endpoint(user_id: int, base_url: str, key: str, models: dict[str, dict]):
-    """Replace the user's endpoint. models = {name: caps}; the first one becomes active."""
+_READY_PATHS: set = set()
+
+
+def _ensure_endpoint_schema(c):
+    """Create endpoint tables, migrating the legacy single-endpoint schema in place."""
+    if DB_PATH in _READY_PATHS:
+        return
+    cols = [r[1] for r in c.execute("PRAGMA table_info(user_endpoint)").fetchall()]
+    if cols and "id" not in cols:
+        # Legacy schema: user_endpoint keyed by user_id (one endpoint per user) and
+        # user_endpoint_model keyed by user_id. Move to per-profile ids and keep the
+        # old endpoint active so existing users see no behaviour change.
+        c.execute("ALTER TABLE user_endpoint RENAME TO user_endpoint_legacy")
+        has_models = bool(c.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_endpoint_model'"
+        ).fetchone())
+        if has_models:
+            c.execute("ALTER TABLE user_endpoint_model RENAME TO user_endpoint_model_legacy")
+        c.execute("""CREATE TABLE user_endpoint (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            base_url TEXT NOT NULL,
+            key_encrypted BLOB,
+            model TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE user_endpoint_model (
+            endpoint_id INTEGER NOT NULL,
+            model TEXT NOT NULL,
+            vision INTEGER, audio INTEGER, pdf INTEGER, video INTEGER, tools INTEGER,
+            PRIMARY KEY (endpoint_id, model)
+        )""")
+        for uid, base_url, key_enc, model in c.execute(
+                "SELECT user_id, base_url, key_encrypted, model FROM user_endpoint_legacy").fetchall():
+            cur = c.execute(
+                "INSERT INTO user_endpoint (user_id, base_url, key_encrypted, model) VALUES (?,?,?,?)",
+                (uid, base_url, key_enc, model))
+            eid = cur.lastrowid
+            if has_models:
+                for row in c.execute(
+                        "SELECT model, vision, audio, pdf, video, tools FROM user_endpoint_model_legacy WHERE user_id=?",
+                        (uid,)).fetchall():
+                    c.execute("INSERT OR IGNORE INTO user_endpoint_model VALUES (?,?,?,?,?,?,?)",
+                              (eid, *row))
+            c.execute("INSERT OR REPLACE INTO user_endpoint_active (user_id, endpoint_id) VALUES (?,?)",
+                      (uid, eid))
+        if has_models:
+            c.execute("DROP TABLE user_endpoint_model_legacy")
+        c.execute("DROP TABLE user_endpoint_legacy")
+    else:
+        c.execute("""CREATE TABLE IF NOT EXISTS user_endpoint (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            base_url TEXT NOT NULL,
+            key_encrypted BLOB,
+            model TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS user_endpoint_model (
+            endpoint_id INTEGER NOT NULL,
+            model TEXT NOT NULL,
+            vision INTEGER, audio INTEGER, pdf INTEGER, video INTEGER, tools INTEGER,
+            PRIMARY KEY (endpoint_id, model)
+        )""")
+    _READY_PATHS.add(DB_PATH)
+
+
+def add_endpoint(user_id: int, base_url: str, key: str, models: dict[str, dict],
+                 activate: bool = True) -> int:
+    """Add (or update the profile with the same base_url for) an endpoint.
+
+    models = {name: caps}; the first one becomes that profile's active model.
+    The profile is made active unless activate=False. Returns the endpoint id.
+    """
+    first = next(iter(models))
     with _conn() as c:
-        c.execute("DELETE FROM user_endpoint_model WHERE user_id=?", (user_id,))
-        c.execute("INSERT OR REPLACE INTO user_endpoint VALUES (?,?,?,?)",
-                  (user_id, base_url, _fernet.encrypt(key.encode()), next(iter(models))))
+        row = c.execute(
+            "SELECT id, key_encrypted FROM user_endpoint WHERE user_id=? AND base_url=? ORDER BY id LIMIT 1",
+            (user_id, base_url)).fetchone()
+        if row:
+            eid, old_key = row
+            key_blob = _fernet.encrypt(key.encode()) if key else old_key
+            c.execute("UPDATE user_endpoint SET key_encrypted=?, model=? WHERE id=?",
+                      (key_blob, first, eid))
+            c.execute("DELETE FROM user_endpoint_model WHERE endpoint_id=?", (eid,))
+        else:
+            cur = c.execute(
+                "INSERT INTO user_endpoint (user_id, base_url, key_encrypted, model) VALUES (?,?,?,?)",
+                (user_id, base_url, _fernet.encrypt(key.encode()), first))
+            eid = cur.lastrowid
         for name, caps in models.items():
             c.execute("INSERT INTO user_endpoint_model VALUES (?,?,?,?,?,?,?)",
-                      (user_id, name, *[int(bool(caps.get(x))) for x in CAPABILITIES]))
+                      (eid, name, *[int(bool(caps.get(x))) for x in CAPABILITIES]))
+        if activate:
+            c.execute(
+                "INSERT INTO user_endpoint_active (user_id, endpoint_id) VALUES (?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET endpoint_id=excluded.endpoint_id",
+                (user_id, eid))
+    return eid
 
 
-def get_endpoint(user_id: int) -> "dict | None":
-    """{"base_url", "key", "model", "caps", "models"} of the user's custom endpoint, or None."""
+def set_endpoint(user_id: int, base_url: str, key: str, models: dict[str, dict]):
+    """Backward-compatible: add/update a profile and make it active."""
+    return add_endpoint(user_id, base_url, key, models, activate=True)
+
+
+def _active_endpoint_id(c, user_id: int) -> "int | None":
+    row = c.execute(
+        "SELECT a.endpoint_id FROM user_endpoint_active a "
+        "JOIN user_endpoint e ON e.id=a.endpoint_id AND e.user_id=a.user_id "
+        "WHERE a.user_id=?", (user_id,)).fetchone()
+    return row[0] if row else None
+
+
+def list_endpoints(user_id: int) -> list[dict]:
+    """All saved endpoint profiles for user_id (no decrypted keys)."""
     with _conn() as c:
-        row = c.execute("SELECT base_url, key_encrypted, model FROM user_endpoint WHERE user_id=?", (user_id,)).fetchone()
+        active_id = _active_endpoint_id(c, user_id)
+        rows = c.execute(
+            "SELECT id, base_url, model, key_encrypted FROM user_endpoint WHERE user_id=? ORDER BY id",
+            (user_id,)).fetchall()
+    return [{"id": r[0], "base_url": r[1], "model": r[2], "has_key": bool(r[3]),
+             "active": r[0] == active_id} for r in rows]
+
+
+def get_endpoint(user_id: int, endpoint_id: "int | None" = None) -> "dict | None":
+    """Active custom endpoint (or a specific profile) with decrypted key/models, or None.
+
+    Returns None when no endpoint is active (i.e. user is on Gemini default), even if
+    saved profiles exist.
+    """
+    with _conn() as c:
+        if endpoint_id is None:
+            row = c.execute(
+                "SELECT e.id, e.base_url, e.key_encrypted, e.model FROM user_endpoint e "
+                "JOIN user_endpoint_active a ON a.endpoint_id=e.id AND a.user_id=e.user_id "
+                "WHERE e.user_id=?", (user_id,)).fetchone()
+        else:
+            row = c.execute(
+                "SELECT id, base_url, key_encrypted, model FROM user_endpoint WHERE id=? AND user_id=?",
+                (endpoint_id, user_id)).fetchone()
         if not row:
             return None
-        rows = c.execute("SELECT model, vision, audio, pdf, video, tools FROM user_endpoint_model WHERE user_id=? ORDER BY rowid", (user_id,)).fetchall()
+        rows = c.execute(
+            "SELECT model, vision, audio, pdf, video, tools FROM user_endpoint_model "
+            "WHERE endpoint_id=? ORDER BY rowid", (row[0],)).fetchall()
     models = {r[0]: {x: bool(v) for x, v in zip(CAPABILITIES, r[1:])} for r in rows}
-    return {"base_url": row[0], "key": _fernet.decrypt(row[1]).decode(), "model": row[2],
-            "caps": models.get(row[2], {}), "models": list(models)}
+    return {"id": row[0], "base_url": row[1],
+            "key": _fernet.decrypt(row[2]).decode() if row[2] else "",
+            "model": row[3], "caps": models.get(row[3], {}), "models": list(models)}
 
 
-def set_endpoint_model(user_id: int, model: str):
+def set_active_endpoint(user_id: int, endpoint_id: "int | None") -> bool:
+    """Make endpoint_id active, or pass None for Gemini default. Returns success."""
     with _conn() as c:
-        c.execute("UPDATE user_endpoint SET model=? WHERE user_id=?", (model, user_id))
+        if endpoint_id is None:
+            c.execute("DELETE FROM user_endpoint_active WHERE user_id=?", (user_id,))
+            return True
+        row = c.execute("SELECT id FROM user_endpoint WHERE id=? AND user_id=?",
+                        (endpoint_id, user_id)).fetchone()
+        if not row:
+            return False
+        c.execute(
+            "INSERT INTO user_endpoint_active (user_id, endpoint_id) VALUES (?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET endpoint_id=excluded.endpoint_id",
+            (user_id, endpoint_id))
+        return True
 
 
-def set_endpoint_caps(user_id: int, model: str, enabled: list[str]):
+def set_endpoint_model(user_id: int, model: str, endpoint_id: "int | None" = None) -> bool:
     with _conn() as c:
-        c.execute("UPDATE user_endpoint_model SET vision=?, audio=?, pdf=?, video=?, tools=? WHERE user_id=? AND model=?",
-                  (*[int(x in enabled) for x in CAPABILITIES], user_id, model))
+        eid = endpoint_id if endpoint_id is not None else _active_endpoint_id(c, user_id)
+        if eid is None:
+            return False
+        return c.execute("UPDATE user_endpoint SET model=? WHERE id=? AND user_id=?",
+                         (model, eid, user_id)).rowcount > 0
 
 
-def remove_endpoint(user_id: int) -> bool:
+def set_endpoint_caps(user_id: int, model: str, enabled: list[str],
+                      endpoint_id: "int | None" = None) -> bool:
     with _conn() as c:
-        c.execute("DELETE FROM user_endpoint_model WHERE user_id=?", (user_id,))
-        return c.execute("DELETE FROM user_endpoint WHERE user_id=?", (user_id,)).rowcount > 0
+        eid = endpoint_id if endpoint_id is not None else _active_endpoint_id(c, user_id)
+        if eid is None:
+            return False
+        return c.execute(
+            "UPDATE user_endpoint_model SET vision=?, audio=?, pdf=?, video=?, tools=? "
+            "WHERE endpoint_id=? AND model=?",
+            (*[int(x in enabled) for x in CAPABILITIES], eid, model)).rowcount > 0
+
+
+def remove_endpoint(user_id: int, endpoint_id: "int | None" = None) -> bool:
+    """Remove one profile (endpoint_id given) or all profiles for the user (None).
+
+    Removing the active profile clears the active selection, so the user falls back
+    to Gemini default. Returns True if anything was removed.
+    """
+    with _conn() as c:
+        if endpoint_id is None:
+            ids = [r[0] for r in c.execute("SELECT id FROM user_endpoint WHERE user_id=?",
+                                           (user_id,)).fetchall()]
+            for eid in ids:
+                c.execute("DELETE FROM user_endpoint_model WHERE endpoint_id=?", (eid,))
+            c.execute("DELETE FROM user_endpoint WHERE user_id=?", (user_id,))
+            c.execute("DELETE FROM user_endpoint_active WHERE user_id=?", (user_id,))
+            return bool(ids)
+        row = c.execute("SELECT id FROM user_endpoint WHERE id=? AND user_id=?",
+                        (endpoint_id, user_id)).fetchone()
+        if not row:
+            return False
+        c.execute("DELETE FROM user_endpoint_model WHERE endpoint_id=?", (endpoint_id,))
+        c.execute("DELETE FROM user_endpoint WHERE id=?", (endpoint_id,))
+        c.execute("DELETE FROM user_endpoint_active WHERE user_id=? AND endpoint_id=?",
+                  (user_id, endpoint_id))
+        return True
 
 
 def _enc(keys: list[str]) -> bytes:
