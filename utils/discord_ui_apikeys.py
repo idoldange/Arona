@@ -402,21 +402,6 @@ class EndpointView(discord.ui.View):
             caps.callback = set_caps
             self.add_item(caps)
 
-        if profiles:
-            delete_opts = [
-                discord.SelectOption(label=self._host(p["base_url"])[:100], value=str(p["id"]),
-                                     description=("Active · " + p["model"])[:100] if p["active"] else p["model"][:100])
-                for p in profiles[:25]]
-            delete = discord.ui.Select(placeholder="Delete a saved endpoint…", options=delete_opts)
-
-            async def remove(interaction):
-                apikeys.remove_endpoint(self.user_id, int(delete.values[0]))
-                self.page = 0
-                await self._refresh(interaction)
-
-            delete.callback = remove
-            self.add_item(delete)
-
         setup = discord.ui.Button(label="Add endpoint", style=discord.ButtonStyle.primary)
         setup.callback = open_modal
         self.add_item(setup)
@@ -432,6 +417,78 @@ class EndpointView(discord.ui.View):
                 nav.callback = turn
                 self.add_item(nav)
 
+        if ep:
+            async def open_background(interaction):
+                view = BackgroundView(self.discord_user_id)
+                await interaction.response.send_message(view.text(), view=view, ephemeral=True)
+
+            background = discord.ui.Button(label="Background model")
+            background.callback = open_background
+            self.add_item(background)
+
+        # Always shown; disabled on Gemini default, which can't be deleted.
+        delete = discord.ui.Button(label="Delete profile", style=discord.ButtonStyle.danger, disabled=ep is None)
+
+        async def remove(interaction):
+            apikeys.remove_endpoint(self.user_id, ep["id"])
+            self.page = 0
+            await self._refresh(interaction)
+
+        delete.callback = remove
+        self.add_item(delete)
+
     async def _refresh(self, interaction: discord.Interaction):
         self._rebuild()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+
+class BackgroundView(discord.ui.View):
+    """Pick the model that writes summaries and personalization for the active profile."""
+
+    def __init__(self, discord_user_id: int):
+        super().__init__(timeout=300)
+        self.user_id = resolve_id(discord_user_id)
+        self.page = 0
+        self._rebuild()
+
+    def text(self) -> str:
+        current = apikeys.get_background(self.user_id)
+        name = current["model"] if current else "Gemini (default)"
+        return (f"Background model: `{name}`\nIt writes channel summaries and your personalization. "
+                "Calls are billed to your endpoint key; Gemini takes over if it fails.")
+
+    def _rebuild(self):
+        self.clear_items()
+        ep = apikeys.get_endpoint(self.user_id)
+        if not ep:
+            return
+        current = apikeys.get_background(self.user_id)
+        models = ep["models"]
+        size = MODEL_PAGE_SIZE - 1  # one option is Gemini
+        pages = max(1, (len(models) + size - 1) // size)
+        start = self.page * size
+        options = [discord.SelectOption(label="Gemini (default)", value="-", default=current is None)]
+        options += [discord.SelectOption(label=m[:100], value=str(i), default=bool(current) and m == current["model"])
+                    for i, m in enumerate(models[start:start + size], start)]
+        select = discord.ui.Select(placeholder=f"Background model (page {self.page + 1}/{pages})", options=options)
+
+        async def pick(interaction):
+            value = select.values[0]
+            apikeys.set_background_model(ep["id"], None if value == "-" else models[int(value)])
+            await self._refresh(interaction)
+
+        select.callback = pick
+        self.add_item(select)
+        if pages > 1:
+            for label, step in (("Prev", -1), ("Next", 1)):
+                async def turn(interaction, step=step):
+                    self.page += step
+                    await self._refresh(interaction)
+
+                nav = discord.ui.Button(label=label, disabled=not 0 <= self.page + step < pages)
+                nav.callback = turn
+                self.add_item(nav)
+
+    async def _refresh(self, interaction: discord.Interaction):
+        self._rebuild()
+        await interaction.response.edit_message(content=self.text(), view=self)

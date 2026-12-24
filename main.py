@@ -85,6 +85,7 @@ from utils import apikeys, openai_compat, gen_settings
 from utils.discord_ui_apikeys import build_addkey_embed, build_listkeys_embed, ModelSelectView, EndpointView
 from utils.discord_ui_affection import build_bond_embed, AffectionView
 server_start_time = time.time()
+import functools
 import os
 from utils.schale_db import *
 import shlex
@@ -2142,6 +2143,7 @@ async def summarize_channel_messages(
     topic: str = None,
     timeline: bool = False,
     deep: bool = False,
+    message: discord.Message = None,
 ) -> str:
     """Fetch channel history and summarize via LITE_MODEL (no functions, custom sys prompt)."""
     limit = max(10, min(500, int(limit)))
@@ -2223,6 +2225,8 @@ async def summarize_channel_messages(
         sys_prompt=False,
         custom_sys_prompt=_SUMMARY_SYS_PROMPT,
         enable_functions=False,
+        message=message,  # the requester's own keys, not the free pool
+        background_user_id=message.author.id if message else None,
         temperature=0.3,
         timeout=60,
     )
@@ -4191,6 +4195,7 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
       deep = bool(args.get("deep", False))
       console.log(f"Executing summarize_channel (limit={limit}, topic={topic}, timeline={timeline}, deep={deep})", "INFO")
       return await summarize_channel_messages(
+          message=message,
           channel=message.channel,
           limit=limit,
           topic=topic,
@@ -4730,7 +4735,7 @@ def _apply_current_model_to_payload(payload: dict, model_name: str) -> dict:
   return new_payload
 
 
-async def ask_gemini(model_name: str = None, text: str = "", attachments: list = None, temperature: float = None, max_retries: int = None, max_attempts: int = None, sys_prompt: bool = True, timeout: int = None, custom_sys_prompt:str=None, msg_history="", enable_functions: bool = True, max_function_turns: int = None, level: str = None, message: discord.Message = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", allow_model_override: bool = False, followup_state=None) -> dict:
+async def ask_gemini(model_name: str = None, text: str = "", attachments: list = None, temperature: float = None, max_retries: int = None, max_attempts: int = None, sys_prompt: bool = True, timeout: int = None, custom_sys_prompt:str=None, msg_history="", enable_functions: bool = True, max_function_turns: int = None, level: str = None, message: discord.Message = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", allow_model_override: bool = False, followup_state=None, background_user_id=None) -> dict:
   """
   Send a prompt to the Gemini API with smart key fallback.
 
@@ -4965,6 +4970,14 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
       "generationConfig": {"temperature": temperature
         }
       }
+
+  # Summaries / personalization on the user's own background model; Gemini if it fails
+  background = apikeys.get_background(resolve_id(background_user_id)) if background_user_id else None
+  if background:
+    answer = await openai_compat.send(background, build_payload(model_name))
+    if answer.status == 200:
+      return await answer.json()
+    console.log(f"[ENDPOINT] background model {background['model']} failed ({answer.status}), using Gemini: {await answer.text()}", "WARN")
 
   async def send_request(model: str, api_key: str, payload: dict, budget: dict = None):
     full_model_name = f"models/{model}" if not model.startswith("models/") else model
@@ -9068,7 +9081,7 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
               user_id=_uid,
               full_prompt=reply_text,
               bot_reply=reply,
-              ask_gemini_fn=ask_gemini,
+              ask_gemini_fn=functools.partial(ask_gemini, background_user_id=message.author.id),
               lite_model=LITE_MODEL,
               extract_text_fn=extract_gemini_text,
               message_bank=bank,

@@ -49,7 +49,32 @@ def _conn():
         endpoint_id INTEGER NOT NULL
     )""")
     _ensure_endpoint_schema(c)
+    # model used for summaries / personalization, per profile; no row = Gemini
+    c.execute("CREATE TABLE IF NOT EXISTS user_endpoint_background (endpoint_id INTEGER PRIMARY KEY, model TEXT NOT NULL)")
     return c
+
+
+def set_background_model(endpoint_id: int, model: "str | None"):
+    with _conn() as c:
+        if model is None:
+            c.execute("DELETE FROM user_endpoint_background WHERE endpoint_id=?", (endpoint_id,))
+        else:
+            c.execute("INSERT OR REPLACE INTO user_endpoint_background VALUES (?,?)", (endpoint_id, model))
+
+
+def get_background(user_id: int) -> "dict | None":
+    """Endpoint to run background calls on, None = Gemini."""
+    ep = get_endpoint(user_id)
+    if not ep:
+        return None
+    with _conn() as c:
+        row = c.execute("SELECT b.model, m.vision, m.audio, m.pdf, m.video FROM user_endpoint_background b "
+                        "JOIN user_endpoint_model m ON m.endpoint_id=b.endpoint_id AND m.model=b.model "
+                        "WHERE b.endpoint_id=?", (ep["id"],)).fetchone()
+    if not row:
+        return None
+    caps = {x: bool(v) for x, v in zip(CAPABILITIES, row[1:])}
+    return {**ep, "model": row[0], "caps": {**caps, "tools": False}}
 
 
 _READY_PATHS: set = set()
