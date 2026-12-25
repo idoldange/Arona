@@ -82,7 +82,7 @@ from utils.memory import memory
 from affection import special as _special
 from utils.migration_keys import get_or_create_key, reset_key, resolve_id, link_account, unlink_account, is_linked, delete_key
 from utils import apikeys, openai_compat, gen_settings
-from utils.discord_ui_apikeys import build_addkey_embed, build_listkeys_embed, ModelSelectView, EndpointView
+from utils.discord_ui_apikeys import build_addkey_embed, build_listkeys_embed, ModelSelectView, EndpointView, build_gemini_model_view
 from utils.discord_ui_affection import build_bond_embed, AffectionView
 server_start_time = time.time()
 import functools
@@ -5143,7 +5143,7 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
           continue  # Try next key; 401 can be transient or due to key restrictions
         if resp.status in (500, 502, 503):
           # Don't rotate key — server errors are transient. Backoff on same key.
-          if resp.status == 503 and model == _default_model and use_smart_fallback:
+          if resp.status == 503 and model == _default_model and use_smart_fallback and not _pinned_model:
             _default_model_503_retries += 1
             if _default_model_503_retries >= DEFAULT_MODEL_503_RETRIES:
               console.log(f"[{model}] {_default_model_503_retries} 503s on default model, falling back to {_fallback_model}", "WARN")
@@ -5839,7 +5839,9 @@ async def _ask_gemini_with_functions(model_name: str, text: str, attachments, te
                 console.log(f"[UNSTICK] {_consecutive_503_count} consecutive 503s, firing decoy request with different context", "WARN")
                 asyncio.create_task(fire_unstick_request())
                 _consecutive_503_count = 0  # reset so it can fire again after N more consecutive 503s
-              if model_name == _default_model:
+              if _pinned_active and model_name == _pinned_model:
+                pass  # user-chosen model: keep retrying it, never switch behind their back
+              elif model_name == _default_model:
                 # Keep retrying the default model until DEFAULT_MODEL_503_RETRIES 503s
                 # have been seen, only then fall back to the fallback model.
                 _default_model_503_count += 1
@@ -8971,7 +8973,9 @@ async def _handle_message_impl(message, user_input=None, attachments=None, reply
         return
       if isinstance(raw_reply, dict) and raw_reply.get("error") == "503":
         await _stop_typing_now()
-        await send_with_retry(message.channel, "Arona is having trouble reaching the AI servers right now. Please try again in a few minutes.")
+        _uid_503 = resolve_id(message.author.id)
+        _pm = None if apikeys.get_endpoint(_uid_503) else apikeys.get_model_pref(_uid_503)
+        await send_with_retry(message.channel, f"Your selected model `{_pm}` is overloaded right now. Try again in a moment, or pick another with `!arona model`." if _pm else "Arona is having trouble reaching the AI servers right now. Please try again in a few minutes.")
         console.log("Received 503 from Gemini API", "ERROR")
         console.log(f"Model used: {model_name}", "INFO")
         console.log(f"Prompt: {reply_text}", "DEBUG")
@@ -9701,6 +9705,10 @@ async def on_message(message):
     _r_ep = apikeys.get_endpoint(_r_uid)
     removed = apikeys.remove_endpoint(_r_uid, _r_ep["id"]) if _r_ep else False
     await send_with_retry(message.channel, "Endpoint removed, Arona is back on Gemini." if removed else "You have no active custom endpoint. Use `!arona endpoint` to manage saved endpoints.")
+    if removed and apikeys.get_endpoint(_r_uid) is None:
+      _r_view = await build_gemini_model_view(message.author.id)
+      if _r_view:
+        _r_view.message = await send_with_retry(message.channel, embed=_r_view.build_embed(), view=_r_view)
     return
 
   if message.content.lower().strip() == "!arona endpoint" or (

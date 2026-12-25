@@ -3,6 +3,7 @@ import sys
 import aiohttp
 import discord
 from urllib.parse import urlsplit
+from config import ADMINS
 from utils import apikeys, openai_compat
 from utils.migration_keys import resolve_id
 
@@ -240,6 +241,22 @@ class ModelSelectView(discord.ui.View):
                 pass
 
 
+async def build_gemini_model_view(discord_user_id: int) -> "ModelSelectView | None":
+    """The `!arona model` dropdown. None if the user can't pick a model or the list can't be fetched."""
+    user_id = resolve_id(discord_user_id)
+    keys = apikeys.get_keys(user_id)
+    if not keys and discord_user_id in ADMINS:
+        # admins without their own key borrow the shared pool, which only the running main.py has parsed
+        keys = list(getattr(sys.modules.get("__main__"), "GEMINI_API_KEY", []))[:3]
+    if not keys:
+        return None
+    async with aiohttp.ClientSession() as session:
+        models, _ = await apikeys.list_models(session, keys)
+    if not models:
+        return None
+    return ModelSelectView(discord_user_id, models, apikeys.get_model_pref(user_id))
+
+
 class EndpointModal(discord.ui.Modal, title="Custom OpenAI-compatible endpoint"):
     base_url = discord.ui.TextInput(label="Base URL", placeholder="https://openrouter.ai/api/v1", max_length=300)
     api_key = discord.ui.TextInput(label="API key", required=False, max_length=500)
@@ -364,7 +381,8 @@ class EndpointView(discord.ui.View):
                 val = pick_active.values[0]
                 if val == "default":
                     apikeys.set_active_endpoint(self.user_id, None)
-                    self.page = 0
+                    await self._to_gemini(interaction)
+                    return
                 else:
                     apikeys.set_active_endpoint(self.user_id, int(val))
                     new_ep = apikeys.get_endpoint(self.user_id)
@@ -432,7 +450,10 @@ class EndpointView(discord.ui.View):
         async def remove(interaction):
             apikeys.remove_endpoint(self.user_id, ep["id"])
             self.page = 0
-            await self._refresh(interaction)
+            if apikeys.get_endpoint(self.user_id) is None:
+                await self._to_gemini(interaction)
+            else:
+                await self._refresh(interaction)
 
         delete.callback = remove
         self.add_item(delete)
@@ -440,6 +461,17 @@ class EndpointView(discord.ui.View):
     async def _refresh(self, interaction: discord.Interaction):
         self._rebuild()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def _to_gemini(self, interaction: discord.Interaction):
+        """Back on Gemini: swap this menu for the model dropdown right away."""
+        await interaction.response.defer()  # fetching the model list can take over 3s
+        view = await build_gemini_model_view(self.discord_user_id)
+        if view is None:  # no own key, or the list failed: just show the endpoint menu again
+            self._rebuild()
+            await interaction.edit_original_response(embed=self.build_embed(), view=self)
+            return
+        self.stop()
+        view.message = await interaction.edit_original_response(embed=view.build_embed(), view=view)
 
 
 class BackgroundView(discord.ui.View):
