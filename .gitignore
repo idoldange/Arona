@@ -364,3 +364,4 @@ id_rsa*
 # Compiled Java
 *.class
 
+fluidsynth/
