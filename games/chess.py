@@ -114,6 +114,15 @@ class DiscordChessManager:
 
     def load_games(self):
         """Load all games from JSON file into memory."""
+        self.history_file = os.path.join(os.path.dirname(self.games_file), "chess_history.json")
+        self.history = {}       # {"channel_id": {"current": snapshot | None, "last": last finished game}}
+        self._snapped = {}      # channel_id -> (Board, signature) already recorded in history
+        try:
+            if os.path.exists(self.history_file):
+                with open(self.history_file, 'r', encoding='utf-8') as f:
+                    self.history = json.load(f)
+        except Exception as e:
+            console.log(f"Error loading chess history: {e}", "ERROR")
         try:
             if os.path.exists(self.games_file):
                 with open(self.games_file, 'r') as f:
@@ -121,16 +130,84 @@ class DiscordChessManager:
                     for channel_id_str, fen in data.items():
                         try:
                             channel_id = int(channel_id_str)
-                            board = chess.Board(fen)
+                            board = self._restore_moves(channel_id, chess.Board(fen))
                             self.games[channel_id] = board
+                            self._snapped[channel_id] = (board, self._history_signature(channel_id, board, loading=True))
                         except Exception as e:
                             console.log(f"Error loading game for channel {channel_id_str}: {e}", "ERROR")
                 console.log(f"Loaded {len(self.games)} chess games from file", "INFO")
         except Exception as e:
             print(f"Error loading games from file: {e}")
 
+    def _restore_moves(self, channel_id, board):
+        """Replay the recorded moves onto a freshly loaded position, if they still lead to it."""
+        snap = (self.history.get(str(channel_id)) or {}).get("current")
+        if not snap:
+            return board
+        try:
+            replay = chess.Board(snap["start_fen"])
+            for uci in snap["moves"]:
+                replay.push_uci(uci)
+            return replay if replay.fen() == board.fen() else board
+        except (ValueError, KeyError):
+            return board
+
+    def _history_signature(self, channel_id, board, loading: bool = False):
+        clock = {} if loading else (self.clocks.get(channel_id) or {})
+        return (len(board.move_stack), board.peek().uci() if board.move_stack else None,
+                None if loading else (self.resigned.get(channel_id) or None), clock.get("flagged"))
+
+    def _snapshot(self, channel_id, board) -> dict:
+        pvp = self.is_pvp_game(channel_id)
+        engine = self.is_engine_game(channel_id)
+        white, black = self.get_pvp_players(channel_id) if pvp else (None, None)
+        result = self.get_game_result_text(channel_id)
+        return {
+            "start_fen": board.root().fen(),
+            "moves": [m.uci() for m in board.move_stack],
+            "pgn": board.root().variation_san(board.move_stack) if board.move_stack else "",
+            "final_fen": board.fen(),
+            "result": result,
+            "mode": "pvp" if pvp else ("engine" if engine else "chat"),
+            "user_color": self.get_user_color(channel_id) if engine else "white",
+            "elo": self.get_engine_elo(channel_id) if engine else None,
+            "white": white, "black": black,
+            "ended_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()) if result else None,
+        }
+
+    def _record_history(self):
+        """Keep each channel's move list, and the last game that finished or was replaced."""
+        changed = False
+        for channel_id, board in list(self.games.items()):
+            seen = self._snapped.get(channel_id)
+            signature = self._history_signature(channel_id, board)
+            if seen and seen[0] is board and seen[1] == signature:
+                continue
+            try:
+                entry = self.history.setdefault(str(channel_id), {})
+                old = entry.get("current")
+                if seen and seen[0] is not board and old and old["moves"]:      # a new game replaced it
+                    old["ended_at"] = old["ended_at"] or time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+                    entry["last"] = old
+                snap = self._snapshot(channel_id, board) if board.move_stack else None
+                entry["current"] = snap
+                if snap and snap["result"]:
+                    entry["last"] = dict(snap)
+                self._snapped[channel_id] = (board, signature)
+                changed = True
+            except Exception as e:
+                console.log(f"Error recording chess history for {channel_id}: {e}", "ERROR")
+        if changed:
+            try:
+                with open(self.history_file + ".tmp", 'w', encoding='utf-8') as f:
+                    json.dump(self.history, f)
+                os.replace(self.history_file + ".tmp", self.history_file)
+            except Exception as e:
+                console.log(f"Error saving chess history: {e}", "ERROR")
+
     def save_games(self):
         """Save all current games to JSON file."""
+        self._record_history()
         try:
             data = {str(channel_id): board.fen() for channel_id, board in self.games.items()}
             os.makedirs(os.path.dirname(self.games_file), exist_ok=True)
@@ -494,6 +571,7 @@ class DiscordChessManager:
             clk[turn] = 0.0
             clk["flagged"] = turn
             self.save_clocks()
+            self.save_games()       # a time-out ends the game without a move
 
     def _clock_on_move(self, channel_id, mover: str, plies_before: int):
         """Settle the mover's clock after a move was pushed: subtract think time, add increment."""
@@ -1275,6 +1353,31 @@ class DiscordChessManager:
         """Get FEN or text description for Gemini to understand board state"""
         board = self._get_game(channel_id)
         return f"Current FEN: {board.fen()}\nIs Check: {board.is_check()}\nTurn: {'White' if board.turn == chess.WHITE else 'Black'}"
+
+    def get_history_text(self, channel_id) -> str:
+        """What Arona reads in chat: current position and moves, plus the last finished game."""
+        def describe(snap):
+            if snap["mode"] == "pvp":
+                players = f"PvP: White <@{snap['white']}>, Black <@{snap['black']}>"
+            else:
+                arona = "Black" if snap["user_color"] == "white" else "White"
+                elo = f" (~{snap['elo']} ELO)" if snap["elo"] else ""
+                players = f"Sensei played {snap['user_color'].title()}, Arona played {arona}{elo}"
+            return f"{players}\nMoves: {snap['pgn'] or '(none yet)'}"
+
+        board = self._get_game(channel_id)
+        current = self._snapshot(channel_id, board)
+        lines = [self.get_game_status_text(channel_id), describe(current)]
+        if current["result"]:
+            lines.append(f"Result: {current['result']}")
+        else:
+            lines.append("Legal moves (UCI): " + " ".join(m.uci() for m in board.legal_moves))
+        last = (self.history.get(str(channel_id)) or {}).get("last")
+        if last and not (current["result"] and last["moves"] == current["moves"]):
+            lines += ["", f"== Last finished game (ended {last['ended_at']}) ==", describe(last),
+                      f"Result: {last['result'] or 'not finished, a new game replaced it'}",
+                      f"Final FEN: {last['final_fen']}"]
+        return "\n".join(lines)
 
     def preload_assets(self):
         """Public method to (re)load piece images into memory. Idempotent."""

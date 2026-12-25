@@ -1443,6 +1443,15 @@ async def h_bgm_audio(request):
     return resp
 
 
+async def h_tts_audio(request):
+    """GET /tts-audio/<file>: Arona's voice lines for the chess chat (random names; <audio> cannot send auth)."""
+    from games.chess_talk import AUDIO_DIR
+    name = request.match_info.get("name", "")
+    if not re.fullmatch(r"[0-9a-f]{32}\.wav", name) or not os.path.isfile(os.path.join(AUDIO_DIR, name)):
+        raise web.HTTPNotFound()
+    return web.FileResponse(os.path.join(AUDIO_DIR, name))
+
+
 def make_app() -> web.Application:
     app = web.Application(middlewares=[coi_mw, auth_mw], client_max_size=EXPORT_MAX_AUDIO_BYTES + EXPORT_MAX_USTX_BYTES + (1 << 20))
     app.add_routes([
@@ -1477,6 +1486,7 @@ def make_app() -> web.Application:
     ])
     # file nhac da cache: khong qua auth (the <audio> dat header khong duoc)
     app.router.add_get("/bgm-audio/{name:.*}", h_bgm_audio)
+    app.router.add_get("/tts-audio/{name}", h_tts_audio)
     app.router.add_get("/arona.png", h_arona_avatar)
     app.router.add_get("/{path:.*}", h_static)      # dang ky sau cac route /api; doc thu muc web theo tung request (build lai khong can restart)
     return app

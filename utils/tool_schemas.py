@@ -10,7 +10,7 @@ from utils.daemon import DAEMON_TOOLS, DAEMON_GROUP_DESC, VOICE_SANDBOX_TOOLS
 from utils.desktop import DESKTOP_TOOL
 
 GROUP_DESCRIPTIONS = {
-    "chess": "Play chess against Sensei (includes: get_chess_board, make_chess_move, promote_pawn, reset_chess_game, send_chess_board_image).",
+    "chess": "Play chess against Sensei, and look up this channel's move history and last finished game, including games played on the board or Activity (includes: get_chess_board, make_chess_move, promote_pawn, reset_chess_game, send_chess_board_image).",
     "scheduler": "Schedule messages, reminders, and recurring tasks (includes: schedule_message, schedule_task, schedule_loop, wait_for_time, list/get/edit/delete/clear_user_tasks).",
     "dev": "Code sandbox and file staging (includes: read_skills, run_code, view_workspace_file, cleanup_sandbox, create_files, edit_file, read_file, find_str, send_files, cleanup_files, move_file).",
     "github": "Search or browse GitHub repositories (includes: fetch_github_repo).",
@@ -27,7 +27,7 @@ def _build_groups(turn_info: str) -> dict[str, list[dict]]:
     return {
         "chess": [
             {"name": "get_chess_board", "description": (
-                f"STEP 1 — call first every turn, no exceptions.{turn_info} Returns: FEN, piece positions, legal moves list, turn."
+                f"STEP 1 — call first every turn, no exceptions.{turn_info} Returns: FEN, turn, players, move history, legal moves, and the last finished game of this channel (moves, result). Also call it when Sensei asks about the current or the previous game."
                 " After receiving: (1) verify it's Black's turn, (2) pick a move that EXISTS in the legal moves list — any move not in it is illegal,"
                 " (3) confirm geometry from FEN (same rank=horizontal, same file=vertical, diff rank+file=diagonal)."
                 " Only then call make_chess_move. If tool fails → ask Sensei to reset, never guess."

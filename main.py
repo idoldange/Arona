@@ -174,6 +174,7 @@ from utils.presence_tracker import PresenceTracker, PresenceTrackerDatabase
 from utils import tool_groups
 from utils import timeline
 from utils import discord_ui_timeline
+from utils.discord_ui_help import HelpView, build_help_embed
 from utils.discord_ui import AskUserModal, MalformedRetryView, AskUserView
 from utils.discord_ui_chess import ChessBoardView, ChessChallengeView, remember_board_message, restore_board_views
 from utils.text_utils import split_message, time_utc, is_japanese
@@ -3108,7 +3109,7 @@ async def execute_function(function_name: str, args: dict, message: discord.Mess
 
     elif function_name == "get_chess_board":
       channel_id = message.channel.id
-      status = chess_manager.get_game_status_text(channel_id)
+      status = chess_manager.get_history_text(channel_id)
       return f"Current board state:\n{status}\n"
 
     elif function_name == "make_chess_move":
@@ -9243,6 +9244,7 @@ async def on_ready():
       ))
       await asyncio.sleep(1)  # Small delay to ensure all startup tasks are settled
       await restore_board_views(client)
+      client.add_view(HelpView())
       console.log(f"Bot logged in: {client.user}", "INFO")
       elapsed = time.time() - server_start_time
       await _status_notice(f"🟢 Arona is online ({elapsed:.1f}s).")
@@ -9424,42 +9426,12 @@ async def on_message(message):
 
   context_message = None
 
-  if message.content.lower().startswith("!arona help"):
+  if message.content.lower().startswith("!arona help") or message.content.lower().strip() == "!arona":
     console.log(f"User {message.author.display_name} used !arona help", "INFO")
-    help_message = (
-      "**Arona Commands**:\n"
-      "- `!arona help`: Show this message\n"
-      "- `!arona base64 encode <text>`: Encode text\n"
-      "- `!arona base64 decode <text>`: Decode text\n"
-      "- `!arona channel add/remove`: Manage auto-respond channels (requires `Manage Channels` permission)\n"
-      "- `!arona ignoredchannel add/remove [id]`: Manage ignored channels — Arona won't process any messages there; defaults to the current channel if no id is given (requires `Manage Channels` permission)\n"
-      "- `!arona clear`: Clear Arona's memory in this channel — messages before this point will be ignored (requires `Manage Messages` permission or DM)\n"
-      "- `!arona forgetme`: Permanently delete all data Arona has stored about you (saved info, message history, account key)\n"
-      "- `!arona tracking opt-out`: Stop presence tracking and delete your stored game history\n"
-      "- `!arona tracking opt-in`: Resume presence tracking for new game sessions\n"
-      "- `!arona addkey`: Add your own Gemini API key(s) via an embed/modal — no daily limit, runs on a better model\n"
-      "- `!arona endpoint`: Manage custom OpenAI-compatible endpoints (add/switch/remove profiles, or go back to Gemini default)\n"
-      "- `!arona settings`: Reasoning level, showing reasoning, temperature, max output\n"
-      "- `!arona listkeys`: View your saved keys (ephemeral, only you can see)\n"
-      "- `!arona model`: Choose which Gemini model Arona uses for you (BYOK only)\n"
-      "- `!arona removekey <index>`: Remove a key by its index from `!arona listkeys`\n"
-      "- `!arona quota`: Check your remaining daily messages\n"
-      "- `!arona affection`: Show your bond rank and Arona's current mood\n"
-      "- `!arona timeline`: Browse your memories with Arona\n"
-      "- `!arona chess start [elo] [white|black]` / `!arona chess challenge @user [white|black]`: Play chess vs the engine or PvP — `!arona chess move <move>` to play, or `!arona chess board` for a click-to-move button board\n"
-      "- `!arona voice join/leave`: Force Arona to join your voice channel (or the voice channel whose chat you're typing in) / kick her out if she hangs (you must be in the same voice channel to make her leave)\n"
-      "- `!arona tts <text>`: Have Arona speak the text out loud as an audio file — pitch control via `↑` / `↓` (e.g. `そ↑う` to raise the pitch, `あ↓あ` to lower it), Japanese by default — use `[lang=en]`, `[lang=ko]`... to switch language mid-text (see `!arona tts` for the list)\n"
-      "- `!arona synth` (+ attach a `.ust`, `.ustx` or `.mid` file): Arona sings a UTAU/OpenUtau project and/or plays MIDI/instrument tracks with soundfonts, optionally with images/videos/audio attached to make an mp4 (send it with no file to open the setup panel; `!arona synth help` = all options; `!arona synth list <instrument>` to browse; can take several minutes)\n"
-      "\n"
-      "**Usage**:\n"
-      "- You can mention Arona in any message to get a response.\n"
-      "- You can also set specific channels for Arona to respond in using the channel commands.\n"
-      "- Referencing to a message will provide context to Arona for a more informed response.\n"
-      "- Privacy & Terms: https://arona.hangdongwibu.io/privacy | https://arona.hangdongwibu.io/tos\n"
-      "**For more information, please visit [the GitHub repository](https://github.com/idoldange/arona-ai)**"
-    )
-    for help_part in split_message(help_message):
-      await send_with_retry(message.channel, help_part)
+    try:
+      await message.channel.send(embed=build_help_embed(), view=HelpView())
+    except discord.Forbidden:
+      await send_with_retry(message.channel, "Just @ping me and talk! (Give me the `Embed Links` permission to see the full help.)")
     return
 
   base64_match = re.match(r"^!arona\s+base64", message.content, re.IGNORECASE)

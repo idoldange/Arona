@@ -503,6 +503,23 @@
             background: var(--ba-bubble-r); clip-path: polygon(0 0, 100% 50%, 0 100%);
         }
 
+        /* tin nhan cua Arona: ba cham dang soan + tin nhan thoai */
+        .talk-classic { align-self: flex-start; width: fit-content; max-width: 90%; margin: 6px 8px; padding: .36em .7em; border-radius: .4em; background: #4c5b73; color: #fff; white-space: normal; }
+        .typing { display: flex; align-items: center; gap: 4px; height: 1.4em; }
+        .typing i { width: 7px; height: 7px; border-radius: 50%; background: #fff; animation: typing-bounce 1.2s infinite; }
+        .typing i:nth-child(2) { animation-delay: .15s; }
+        .typing i:nth-child(3) { animation-delay: .3s; }
+        .typing .mic { width: 16px; height: 16px; margin-left: 5px; fill: #fff; }
+        @keyframes typing-bounce { 0%, 60%, 100% { transform: none; opacity: .45; } 30% { transform: translateY(-4px); opacity: 1; } }
+        .voice { display: flex; align-items: center; gap: 9px; height: 24px; width: max-content; padding-left: 3px; }
+        .voice-btn { cursor: pointer; width: 16px; height: 24px; display: flex; flex: none; align-items: center; justify-content: center; }
+        .voice-btn:focus-visible { outline: 2px solid #fff; border-radius: 3px; }
+        .voice-btn svg { display: block; width: 16px; height: 16px; fill: #fff; }
+        .voice-wave { display: flex; align-items: center; gap: 2px; height: 24px; }
+        .voice-wave span { width: 3px; border-radius: 2px; background: #ffffff66; }
+        .voice-wave span.on { background: #fff; }
+        .voice-time { font-size: 12px; line-height: 24px; }
+
         /* --- bo cuc desktop / tablet / dien thoai ngang: ban co to hon + panel rong hon (phan bo theo UI.clip) --- */
         @media (min-width: 601px), (orientation: landscape) {
             html[data-theme^="ba"] .layout { gap: 18px; }
@@ -760,7 +777,7 @@
 </div>
 <div id="gate"><iframe src="/loading/loading.html?v=13" style="position:absolute;inset:0;width:100%;height:100%;display:block;border:none;background:#000;" allow="autoplay"></iframe></div>
 <script type="module" src="/arona-boot.js?v=12"></script>
-<script type="module" src="/arona-board.js?v=23"></script>
+<script type="module" src="/arona-board.js?v=24"></script>
 <script type="module" src="/arona-fx.js?v=12"></script>
 </body>
 </html>

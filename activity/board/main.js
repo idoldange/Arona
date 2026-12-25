@@ -103,7 +103,8 @@ function level(ch) {
     return (p.master / 100) * (p[ch] / 100)
 }
 function applyAudio() {
-    if (bgmAudio) { bgmAudio.volume = level("bgm") }
+    if (bgmAudio) { bgmAudio.volume = bgmLevel() }
+    if (voiceAudio) { voiceAudio.volume = level("sfx") }
     if (jingleAudio) { jingleAudio.volume = level("bgm") }
     for (const el of Object.values(sfxEls)) { el.volume = level("sfx") }
     if (typeof syncOptionsUI === "function") { syncOptionsUI() }
@@ -136,7 +137,7 @@ async function bgmPlay(entry) {
         if (bgmAudio) { try { bgmAudio.pause() } catch (ignored) { /* */ } }
         bgmAudio = new Audio(res.src)
         bgmAudio.loop = true
-        bgmAudio.volume = level("bgm")
+        bgmAudio.volume = bgmLevel()
         await bgmAudio.play()
         bgmPlayingKey = entry.key || "custom"
         const title = res.title || entry.label || "playing"
@@ -1109,11 +1110,11 @@ function renderMovesTable(moveBox) {
     }
     // Classic khong co khung chat: chi hien cau moi nhat cua Arona duoi bang
     const latest = (state.chat || []).at(-1)
-    if (latest) {
-        const line = document.createElement("div")
-        line.style.cssText = "padding:8px;font-style:italic;white-space:normal"
-        line.textContent = `Arona: ${latest.text}`
-        moveBox.appendChild(line)
+    for (const part of latest ? talkParts(latest) : []) {
+        const bubble = document.createElement("div")
+        bubble.className = "talk-classic"
+        bubble.append(part)
+        moveBox.appendChild(bubble)
     }
 }
 
@@ -1138,12 +1139,110 @@ function chatAvatar(seat) {
     return el
 }
 
+// ── tin nhan cua Arona: ba cham dang soan, chu, tin nhan thoai ──
+const PLAY_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 1.8c0-.8.9-1.3 1.6-.9l10.6 6.2c.7.4.7 1.4 0 1.8L3.6 15.1c-.7.4-1.6-.1-1.6-.9z"/></svg>'
+const PAUSE_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="1" width="4" height="14" rx="1"/><rect x="10" y="1" width="4" height="14" rx="1"/></svg>'
+const MIC_SVG = '<svg class="mic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm6-3a6 6 0 0 1-12 0H4a8 8 0 0 0 7 7.9V22h2v-3.1A8 8 0 0 0 20 11z"/></svg>'
+const WAVE = [6, 11, 17, 9, 20, 14, 7, 16, 22, 12, 8, 18, 13, 6, 15, 19, 10, 7, 12, 5, 9, 16, 11, 6]
+let voiceAudio = null            // mot tin thoai phat tai mot thoi diem
+let voiceUrl = ""
+let heardVoices = null           // null = chua nhan state nao; tin co san luc mo ban co khong tu phat lai
+const voiceSeconds = {}
+
+function bgmLevel() { return level("bgm") * (voiceAudio && !voiceAudio.paused ? 0.3 : 1) }      // ha nhac khi Arona noi
+function clockText(sec) { const s = Math.max(1, Math.round(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` }
+
+// Danh sach bi ve lai sau moi lan poll -> trang thai phat nam o day, DOM chi doc lai
+function paintVoices() {
+    for (const el of document.querySelectorAll(".voice")) {
+        const url = el.dataset.url
+        const current = Boolean(voiceAudio) && url === voiceUrl
+        const playing = current && !voiceAudio.paused && !voiceAudio.ended
+        const done = current && voiceAudio.duration ? voiceAudio.currentTime / voiceAudio.duration : 0
+        const btn = el.querySelector(".voice-btn")
+        if (btn.dataset.playing !== String(playing)) {
+            btn.dataset.playing = String(playing)
+            btn.innerHTML = playing ? PAUSE_SVG : PLAY_SVG
+            btn.setAttribute("aria-label", playing ? "Pause voice" : "Play voice")
+        }
+        el.querySelectorAll(".voice-wave span").forEach((bar, i) => bar.classList.toggle("on", playing && i < done * WAVE.length))
+        el.querySelector(".voice-time").textContent = voiceSeconds[url] ? clockText(voiceSeconds[url]) : "0:00"
+    }
+    if (bgmAudio) { bgmAudio.volume = bgmLevel() }
+}
+
+function playVoice(url) {
+    if (voiceAudio && voiceUrl === url && !voiceAudio.paused) { voiceAudio.pause(); return }
+    if (!voiceAudio || voiceUrl !== url) {
+        if (voiceAudio) { voiceAudio.pause() }
+        voiceAudio = new Audio(url)
+        voiceUrl = url
+        for (const ev of ["play", "pause", "ended", "timeupdate"]) { voiceAudio.addEventListener(ev, paintVoices) }
+    }
+    voiceAudio.volume = level("sfx")
+    voiceAudio.play().catch(() => paintVoices())      // autoplay bi chan -> bam nut de nghe
+}
+
+function loadVoiceLength(url) {
+    if (url in voiceSeconds) return
+    voiceSeconds[url] = 0
+    const probe = new Audio()
+    probe.preload = "metadata"
+    probe.addEventListener("loadedmetadata", () => { voiceSeconds[url] = probe.duration; paintVoices() })
+    probe.src = url
+}
+
+function autoPlayVoices() {
+    const urls = (state.chat || []).map(l => l.audio).filter(a => a && a !== "pending")
+    if (heardVoices === null) { heardVoices = new Set(urls); return }
+    for (const url of urls) {
+        if (!heardVoices.has(url)) { heardVoices.add(url); playVoice(url) }
+    }
+}
+
+function typingDots(withMic) {
+    const el = document.createElement("span")
+    el.className = "typing"
+    el.setAttribute("aria-label", withMic ? "Arona is recording" : "Arona is typing")
+    el.innerHTML = "<i></i><i></i><i></i>" + (withMic ? MIC_SVG : "")
+    return el
+}
+
+function voiceMessage(url) {
+    const el = document.createElement("span")
+    el.className = "voice"
+    el.dataset.url = url
+    const btn = document.createElement("span")
+    btn.className = "voice-btn"
+    btn.tabIndex = 0
+    btn.setAttribute("role", "button")
+    btn.addEventListener("click", () => playVoice(url))
+    btn.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); playVoice(url) } })
+    const wave = document.createElement("span")
+    wave.className = "voice-wave"
+    for (const h of WAVE) { const bar = document.createElement("span"); bar.style.height = `${h}px`; wave.appendChild(bar) }
+    const time = document.createElement("span")
+    time.className = "voice-time"
+    el.append(btn, wave, time)
+    loadVoiceLength(url)
+    return el
+}
+
+// Mot cau cua Arona -> noi dung cac bubble: [ba cham] | [chu] | [chu, ba cham mic] | [chu, thoai]
+function talkParts(line) {
+    if (line.text === null) return [typingDots(false)]
+    const parts = [line.text]
+    if (line.audio === "pending") parts.push(typingDots(true))
+    else if (line.audio) parts.push(voiceMessage(line.audio))
+    return parts
+}
+
 function renderMovesChat(box) {
     // Ben "minh" (duoi ban co) = bubble xanh duong ben phai, khong avatar; doi thu = avatar + ten + bubble xam xanh ben trai.
     const bottomColor = myColor() === "black" ? "black" : "white"
     const aronaColor = state.white && state.white.is_bot ? "white" : "black"
     let cur = null
-    const say = (color, text) => {
+    const say = (color, content) => {
         const mine = color === bottomColor
         let fresh = false
         if (!cur || cur.color !== color) {
@@ -1167,11 +1266,11 @@ function renderMovesChat(box) {
         const bubble = document.createElement("div")
         bubble.className = "bubble"
         if (fresh) bubble.classList.add("first")
-        bubble.textContent = text
+        bubble.append(content)          // chuoi -> text node (khong phai HTML), hoac phan tu ba cham / thoai
         cur.col.appendChild(bubble)
     }
     // state.chat = cau Arona noi, ply = so nuoc da di luc cau do duoc viet ra
-    const talk = ply => (state.chat || []).filter(l => l.ply === ply).forEach(l => say(aronaColor, l.text))
+    const talk = ply => (state.chat || []).filter(l => l.ply === ply).forEach(l => talkParts(l).forEach(part => say(aronaColor, part)))
     talk(0)
     state.moves.forEach((san, i) => {
         say(i % 2 === 0 ? "white" : "black", moveText(i, san))
@@ -1201,6 +1300,8 @@ function renderPanel(map) {
     $("room").textContent = badge
 
     renderMoves()
+    autoPlayVoices()
+    paintVoices()
 
     // Action row: no undo/hint in PvP, rematch once the game is over.
     const actions = $("actions")
