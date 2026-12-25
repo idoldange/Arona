@@ -20,7 +20,9 @@ PAGES = {
         "🎤 **Make me sing**\n`!arona synth`\n\n"
         "-# Harder chess = bigger number: `!arona chess start 2000`\n"
         "-# Lost the board? `!arona chess board`\n"
-        "-# To sing, I need a song file (.ust .ustx .mid). More: `!arona synth help`"
+        "-# New game: `!arona chess restart` • give up: `!arona chess resign` • end game: `!arona chess stop`\n"
+        "-# To sing, I need a song file (.ust .ustx .mid). More: `!arona synth help`\n"
+        "-# See instruments: `!arona synth list`"
     )),
     "voice": ("🔊", "Voice", 0, "🔊 Voice", (
         "📞 **Join your voice channel**\n`!arona voice join`\n\n"
@@ -44,15 +46,18 @@ PAGES = {
         "❌ **Remove key number 1**\n`!arona removekey 1`\n\n"
         "🤖 **Pick the model**\n`!arona model`\n\n"
         "⚙️ **Settings**\n`!arona settings`\n\n"
-        "-# Advanced, other AI providers: `!arona endpoint`"
+        "🌐 **Use another AI (not Gemini)**\n`!arona endpoint`\n\n"
+        "-# Advanced: needs an OpenAI-compatible provider"
     )),
     "mod": ("🛠️", "Server admin", 1, "🛠️ For server mods", (
         "📢 **Reply to everything here, no ping**\n`!arona channel add`\nUndo: `!arona channel remove`\n\n"
         "🔇 **Ignore this channel**\n`!arona ignoredchannel add`\nUndo: `!arona ignoredchannel remove`\n\n"
         "🧹 **Forget this channel's chat**\n`!arona clear`\n\n"
+        "🚨 **Server got raided? Fix it** (admins)\n`!arona raided`\n\n"
         "-# Needs Manage Channels (clear needs Manage Messages, or use it in DMs)"
     )),
     "more": ("➕", "More", 1, "➕ More", (
+        "💬 **Slash command** (if you added me to your account)\n`/arona`\n\n"
         "🔐 **Base64**\n`!arona base64 encode <text>`\n`!arona base64 decode <text>`\n\n"
         "📄 [Privacy](https://arona.hangdongwibu.io/privacy) • "
         "[Terms](https://arona.hangdongwibu.io/tos) • "
