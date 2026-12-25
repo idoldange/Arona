@@ -964,7 +964,18 @@ async def _chess_state(channel_id: int, uid: int, guild_id: int | None) -> dict:
         "white": white,
         "black": black,
         "clock": chess_manager.get_clock_state(channel_id),
+        "chat": _chess_chat(channel_id, uid, guild_id),
     }
+
+
+def _chess_chat(channel_id: int, uid: int, guild_id: int | None) -> list:
+    """Arona's in-game lines. A failure here must never break the board."""
+    try:
+        from games import chess_talk
+        return chess_talk.sync(channel_id, uid, guild_id, generate=_chess_role(channel_id, uid) != "spectator")
+    except Exception as e:
+        console.log(f"Chess chat failed: {e}", "WARN")
+        return []
 
 
 # `import chess` inside the helper keeps chess deps off the module import path.
@@ -1334,12 +1345,20 @@ def _bgm_worker(url: str, mode: str):
 
 
 async def h_bgm_resolve(request):
-    """GET /api/chess/bgm/resolve?url=... -> {title, src} hoac {playlist, entries}."""
+    """GET /api/chess/bgm/resolve?url=<link or search words> -> {id, title, src} hoac {playlist, entries}."""
     url = (request.query.get("url") or "").strip()
-    if not re.match(r"^https?://", url):
-        return _deny(400, "paste a YouTube link")
+    if not url:
+        return _deny(400, "type a song name or paste a YouTube link")
+    search = not re.match(r"^https?://", url)
     try:
-        flat = await asyncio.to_thread(_bgm_worker, url, "video_flat")
+        flat = await asyncio.to_thread(_bgm_worker, f"ytsearch5:{url[:100]}" if search else url, "video_flat")
+        if search:
+            # Ket qua tim kiem la mot "playlist": lay bai dau tien khong phai live va dai toi da 1 gio
+            flat = next((e for e in (flat.get("entries") or [])
+                         if e.get("id") and e.get("live_status") != "is_live" and 0 < (e.get("duration") or 0) <= 3600), None)
+            if not flat:
+                return _deny(404, "nothing found on YouTube")
+            url = f"https://www.youtube.com/watch?v={flat['id']}"
     except Exception as e:
         console.log(f"BGM resolve failed: {e}", "WARN")
         return _deny(502, f"YouTube extraction failed: {e}")

@@ -63,7 +63,6 @@ const DEFEAT_URL = "https://youtu.be/v6Zw9m89CS8"
 const JINGLE_URLS = { win: WIN_URL, defeat: DEFEAT_URL }
 const jingleSrc = {}             // win/defeat -> src file dai cache tren server, trich lan dau roi dung ngay
 let bgmAudio = null              // the <audio> shuffle BGM (loop)
-let bgmOpening = false
 let bgmPlayingKey = ""
 let bgmEntries = []             // playlist tinh tu server (hien trong o chon BGM cua bang Options)
 let jinglePlayedKey = ""         // so nuoc cua tran da phat jingle -> choi dung 1 lan moi tran
@@ -122,12 +121,13 @@ function stopBgm() {
 }
 
 async function bgmPlay(entry) {
-    const url = entry.custom || (entry.key ? `https://www.youtube.com/watch?v=${entry.key}` : "")
+    const url = entry.query || entry.custom || (entry.key ? `https://www.youtube.com/watch?v=${entry.key}` : "")
     if (!url) { stopBgm(); return }
-    updateBgmStatus("loading...")
+    updateBgmStatus(entry.query ? "searching YouTube..." : "loading...")
     try {
-        const res = await apiGet(`/api/chess/bgm/resolve?url=${encodeURIComponent(url)}`)
+        const res = await apiGet(`/api/chess/bgm/resolve?url=${encodeURIComponent(url)}`, 90000)
         if (res.error) { updateBgmStatus(res.error); return }
+        if (entry.query) { entry = { key: res.id } }      // luu id -> reload phat dung bai da tim, khong search lai
         if (res.playlist) {
             fillPlaylist(res.entries || [])
             updateBgmStatus("")
@@ -176,9 +176,13 @@ function fillPlaylist(entries) {
     markPlaylist()
 }
 
-async function loadBgmList() {
-    if (bgmOpening) return
-    bgmOpening = true
+let bgmListLoading = null        // dang tai thi nguoi goi sau cho chung 1 promise
+function loadBgmList() {
+    if (!bgmListLoading) { bgmListLoading = fetchBgmList().finally(() => { bgmListLoading = null }) }
+    return bgmListLoading
+}
+
+async function fetchBgmList() {
     updateBgmStatus("loading playlist...")
     try {
         const payload = await apiGet("/api/chess/bgm/list")
@@ -187,7 +191,6 @@ async function loadBgmList() {
     } catch (e) {
         updateBgmStatus((e && e.message) || "playlist failed")
     }
-    bgmOpening = false
 }
 
 function ensureJingleResolved() {
@@ -335,25 +338,29 @@ function maybeJingle(prev) {
     const openList = () => { list.hidden = false; if (!bgmEntries.length) { loadBgmList() } else { markPlaylist() } }
     field.addEventListener("focus", openList)
     field.addEventListener("click", openList)
+    // Link -> phat link; chu thuong -> tim trong playlist (khong phan biet hoa thuong/dau); khong co -> search YouTube.
+    const fold = s => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/đ/g, "d")
+    const submit = async () => {
+        const text = field.value.trim()
+        if (!text) return
+        closeBgmList()
+        if (/^https?:\/\//i.test(text)) { bgmPlay({ custom: text, label: "custom" }); return }
+        if (/^((www|m|music)\.)?(youtube\.com|youtu\.be)\//i.test(text)) { bgmPlay({ custom: `https://${text}`, label: "custom" }); return }
+        if (!bgmEntries.length) { await loadBgmList() }
+        const hit = bgmEntries.find(e => fold(e.title || "").includes(fold(text)))
+        bgmPlay(hit ? { key: hit.id } : { query: text })
+    }
     field.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter") {
-            const url = field.value.trim()
             ev.preventDefault()
-            if (!url) return
-            closeBgmList()
-            bgmPlay({ custom: url, label: "custom" })
+            submit()
         } else if (ev.key === "Escape" && !list.hidden) {
             closeBgmList()
             ev.stopPropagation()
         }
     })
     $("bgm-caret").addEventListener("click", () => { if (list.hidden) { openList() } else { closeBgmList() } })
-    $("bgm-custom-btn").addEventListener("click", () => {
-        const url = field.value.trim()
-        if (!url) return
-        closeBgmList()
-        bgmPlay({ custom: url, label: "custom" })
-    })
+    $("bgm-custom-btn").addEventListener("click", submit)
     $("bgm-stop").addEventListener("click", () => { stopBgm(); closeBgmList() })
     list.addEventListener("click", (ev) => {
         const li = ev.target.closest(".o-li")
@@ -1100,6 +1107,14 @@ function renderMovesTable(moveBox) {
         row.appendChild(cellB)
         moveBox.appendChild(row)
     }
+    // Classic khong co khung chat: chi hien cau moi nhat cua Arona duoi bang
+    const latest = (state.chat || []).at(-1)
+    if (latest) {
+        const line = document.createElement("div")
+        line.style.cssText = "padding:8px;font-style:italic;white-space:normal"
+        line.textContent = `Arona: ${latest.text}`
+        moveBox.appendChild(line)
+    }
 }
 
 function moveText(i, san) {
@@ -1126,9 +1141,9 @@ function chatAvatar(seat) {
 function renderMovesChat(box) {
     // Ben "minh" (duoi ban co) = bubble xanh duong ben phai, khong avatar; doi thu = avatar + ten + bubble xam xanh ben trai.
     const bottomColor = myColor() === "black" ? "black" : "white"
+    const aronaColor = state.white && state.white.is_bot ? "white" : "black"
     let cur = null
-    state.moves.forEach((san, i) => {
-        const color = i % 2 === 0 ? "white" : "black"
+    const say = (color, text) => {
         const mine = color === bottomColor
         let fresh = false
         if (!cur || cur.color !== color) {
@@ -1152,8 +1167,15 @@ function renderMovesChat(box) {
         const bubble = document.createElement("div")
         bubble.className = "bubble"
         if (fresh) bubble.classList.add("first")
-        bubble.textContent = moveText(i, san)
+        bubble.textContent = text
         cur.col.appendChild(bubble)
+    }
+    // state.chat = cau Arona noi, ply = so nuoc da di luc cau do duoc viet ra
+    const talk = ply => (state.chat || []).filter(l => l.ply === ply).forEach(l => say(aronaColor, l.text))
+    talk(0)
+    state.moves.forEach((san, i) => {
+        say(i % 2 === 0 ? "white" : "black", moveText(i, san))
+        talk(i + 1)
     })
 }
 

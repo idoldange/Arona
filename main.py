@@ -4735,7 +4735,7 @@ def _apply_current_model_to_payload(payload: dict, model_name: str) -> dict:
   return new_payload
 
 
-async def ask_gemini(model_name: str = None, text: str = "", attachments: list = None, temperature: float = None, max_retries: int = None, max_attempts: int = None, sys_prompt: bool = True, timeout: int = None, custom_sys_prompt:str=None, msg_history="", enable_functions: bool = True, max_function_turns: int = None, level: str = None, message: discord.Message = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", allow_model_override: bool = False, followup_state=None, background_user_id=None) -> dict:
+async def ask_gemini(model_name: str = None, text: str = "", attachments: list = None, temperature: float = None, max_retries: int = None, max_attempts: int = None, sys_prompt: bool = True, timeout: int = None, custom_sys_prompt:str=None, msg_history="", enable_functions: bool = True, max_function_turns: int = None, level: str = None, message: discord.Message = None, typing_pause_event: asyncio.Event = None, thinking_budget: int | None = None, rules=None, safety_note="", allow_model_override: bool = False, followup_state=None, background_user_id=None, key_user_id=None) -> dict:
   """
   Send a prompt to the Gemini API with smart key fallback.
 
@@ -4810,8 +4810,10 @@ async def ask_gemini(model_name: str = None, text: str = "", attachments: list =
   using_own_keys = False
   own_keys: list = []
   num_own_keys = 0
-  if message is not None:
-    byok_user_id = str(resolve_id(message.author.id))
+  # key_user_id: background calls with no Discord message that should still use that user's own keys
+  _key_owner = message.author.id if message is not None else key_user_id
+  if _key_owner is not None:
+    byok_user_id = str(resolve_id(_key_owner))
     own_keys = apikeys.get_keys(byok_user_id)
     if own_keys:
       keys = own_keys + GEMINI_API_KEY
@@ -9211,6 +9213,11 @@ async def on_ready():
       await init_context()  # depends on browser from get_browser()
       asyncio.create_task(ensure_soundfonts())  # soundfonts/ trong (chi co SOURCES.md) -> tai nen, khong chan bot
       asyncio.create_task(chess_warmup())  # load Maia nen de bot khoi dong nhanh
+      try:
+        from games import chess_talk
+        chess_talk.configure(client, ask_gemini, extract_gemini_text, LITE_MODEL)
+      except Exception as e:
+        console.log(f"Chess chat setup failed: {e}", "WARN")
       try:
         await activity_server.start(client)  # backend cua Discord Activity (DAW); chi bind 127.0.0.1
       except Exception as e:
