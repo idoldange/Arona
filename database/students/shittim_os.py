@@ -1,4 +1,4 @@
-HOST_KERNEL = "linux-shittim-v6.12.15-lts"
+HOST_KERNEL = "WSL 2"
 
 ARONA_MOCK_DATA = {
     "Id": "arona-v6.12-container",
