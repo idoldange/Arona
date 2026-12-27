@@ -1167,117 +1167,28 @@ async def coi_mw(request, handler):
 
 
 
-_chess_analysis_cache: dict = {}
+async def _chess_review_data(request):
+    """Review of this channel's newest finished game (spectators may read it too)."""
+    from games import chess_review
+    channel_id = _chess_board_channel(request["session"])
+    return await chess_review.build_review(chess_review.get_record(channel_id))
+
+
+async def h_chess_review(request):
+    from games.chess_review import ReviewError
+    try:
+        return web.json_response(await _chess_review_data(request))
+    except ReviewError as e:
+        return _deny(409, str(e))
 
 
 async def h_chess_analysis(request):
-    """Short post-game review: flags the worst moves by centipawn loss (Stockfish, shallow depth)."""
-    s, uid = request["session"], request["user_id"]
-    channel_id = _chess_board_channel(s)
-    chess_package, chess_manager, _refresh = _chess_deps()
-    if not (chess_manager.is_engine_game(channel_id) or chess_manager.is_pvp_game(channel_id)):
-        return _deny(404, "No active game in this channel.")
-    board = chess_manager._get_game(channel_id)
-    moves = list(board.move_stack)
-    if not moves:
-        return web.json_response({"text": "No moves were played.", "lines": [], "flagged": 0})
-    if not chess_manager.has_engine():
-        return web.json_response({"text": "Stockfish is not available on this server, so this game cannot be analysed.", "lines": [], "flagged": 0})
-
-    cache_key = (channel_id, len(moves))
-    cached = _chess_analysis_cache.get(cache_key)
-    if cached is not None:
-        return web.json_response(cached)
-
-    replay = chess_package.Board()
-    sans = []
-    positions = [replay.copy()]
-    for move in moves:
-        try:
-            sans.append(replay.san(move))
-        except Exception:
-            sans.append(move.uci())
-        replay.push(move)
-        positions.append(replay.copy())
-
-    def white_cp(info):
-        score = info.get("score")
-        if score is None:
-            return 0
-        pov = score.white()
-        if pov.is_mate():
-            mate = pov.mate() or 0
-            return (10000 - abs(mate) * 10) if mate > 0 else (-10000 + abs(mate) * 10)
-        return pov.score(mate_score=10000) or 0
-
-    # Very long games: only review the most recent 160 plies so a request cannot run away.
-    start_index = max(0, len(positions) - 161)
-    positions = positions[start_index:]
-    sans = sans[start_index:]
-
-    from chess import engine as chess_engine
-
-    transport = None
-    engine = None
-    evals = []
+    """Plain-text review for the defeat overlay."""
+    from games.chess_review import ReviewError, summary_text
     try:
-        transport, engine = await chess_engine.popen_uci(chess_manager.engine_path)
-        for pos in positions:
-            if pos.is_checkmate():
-                evals.append(-10000 if pos.turn == chess_package.WHITE else 10000)
-                continue
-            if pos.is_game_over():
-                evals.append(0)
-                continue
-            info = await engine.analyse(pos, chess_engine.Limit(depth=8, time=0.06))
-            evals.append(white_cp(info))
-    except Exception as exc:
-        return web.json_response({"text": "Analysis failed: " + str(exc), "lines": [], "flagged": 0})
-    finally:
-        if engine is not None:
-            try:
-                await engine.quit()
-            except Exception:
-                pass
-
-    flags = []
-    for index, san in enumerate(sans):
-        before, after = evals[index], evals[index + 1]
-        ply_index = index + start_index
-        white_moved = (ply_index % 2 == 0)
-        loss = (before - after) if white_moved else (after - before)
-        if loss < 120:
-            continue
-        if loss >= 500:
-            label = "Blunder"
-        elif loss >= 250:
-            label = "Mistake"
-        else:
-            label = "Inaccuracy"
-        move_no = ply_index // 2 + 1
-        dots = "." if white_moved else "..."
-        side = "White" if white_moved else "Black"
-        flags.append({
-            "ply": index + 1,
-            "move": str(move_no) + dots + " " + san,
-            "side": side,
-            "loss": int(loss),
-            "label": label,
-            "text": str(move_no) + dots + " " + san + " (" + side + ") - " + label + ", about " + format(loss / 100.0, ".1f") + " pawns",
-        })
-
-    flags.sort(key=lambda item: item["loss"], reverse=True)
-    top = flags[:6]
-    if top:
-        text = "Worst moves (" + str(len(flags)) + " flagged):\n" + "\n".join("- " + item["text"] for item in top)
-    else:
-        text = "No major mistakes found. Clean game!"
-    payload = {"text": text, "lines": top, "flagged": len(flags)}
-    _chess_analysis_cache[cache_key] = payload
-    if len(_chess_analysis_cache) > 50:
-        for old_key in list(_chess_analysis_cache.keys())[:-50]:
-            _chess_analysis_cache.pop(old_key, None)
-    return web.json_response(payload)
+        return web.json_response({"text": summary_text(await _chess_review_data(request))})
+    except ReviewError as e:
+        return web.json_response({"text": str(e)})
 
 
 async def h_arona_avatar(request):
@@ -1481,6 +1392,7 @@ def make_app() -> web.Application:
         web.post("/api/chess/undo", h_chess_undo),
         web.post("/api/chess/hint", h_chess_hint),
         web.get("/api/chess/analysis", h_chess_analysis),
+        web.get("/api/chess/review", h_chess_review),
         web.get("/api/chess/bgm/list", h_bgm_list),
         web.get("/api/chess/bgm/resolve", h_bgm_resolve),
     ])

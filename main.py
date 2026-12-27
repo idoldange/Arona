@@ -175,6 +175,8 @@ from utils import tool_groups
 from utils import timeline
 from utils import discord_ui_timeline
 from utils.discord_ui_help import HelpView, build_help_embed
+from utils.discord_ui_review import ReviewStartView, make_review
+from games.chess_review import ReviewError
 from utils.discord_ui import AskUserModal, MalformedRetryView, AskUserView
 from utils.discord_ui_chess import ChessBoardView, ChessChallengeView, remember_board_message, restore_board_views
 from utils.text_utils import split_message, time_utc, is_japanese
@@ -9249,6 +9251,7 @@ async def on_ready():
       await asyncio.sleep(1)  # Small delay to ensure all startup tasks are settled
       await restore_board_views(client)
       client.add_view(HelpView())
+      client.add_view(ReviewStartView())
       console.log(f"Bot logged in: {client.user}", "INFO")
       elapsed = time.time() - server_start_time
       await _status_notice(f"🟢 Arona is online ({elapsed:.1f}s).")
@@ -10019,6 +10022,16 @@ async def on_message(message):
     remember_board_message(channel_id, view.message.id)
     return
 
+  if message.content.lower().strip() == "!arona chess review":
+    console.log(f"User {message.author.display_name} used !arona chess review", "INFO")
+    try:
+      async with message.channel.typing():
+        _rv_embed, _rv_file, _rv_view = await make_review(message.channel.id)
+      await send_with_retry(message.channel, embed=_rv_embed, file=_rv_file, view=_rv_view)
+    except ReviewError as e:
+      await send_with_retry(message.channel, str(e))
+    return
+
   chess_move_match = re.match(r"^!arona\s+chess\s+move\s+(.+)$", message.content, re.IGNORECASE)
   if chess_move_match:
     console.log(f"User {message.author.display_name} used !arona chess move", "INFO")
@@ -10107,6 +10120,7 @@ async def on_message(message):
       "`!arona chess restart [elo] [white|black] [min+sec|untimed]` — reset the board, keep or replace elo/color/clock\n"
       "`!arona chess challenge @user [white|black] [min+sec]` — challenge another member to PvP (you pick your side, optional clock)\n"
       "`!arona chess board` — show the interactive click-to-move board for the current game\n"
+      "`!arona chess review` — see the mistakes in your last finished game\n"
       "`!arona chess move <move>` — play a move (UCI or SAN, e.g. `e2e4` or `Nf3`)\n"
       "`!arona chess resign` — resign the current game\n"
       "`!arona chess stop` — end the current game (engine or PvP)\n"

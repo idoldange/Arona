@@ -20,6 +20,7 @@ import discord
 from console import console
 from games.chess import chess_manager
 from games.chess_style import warmup as chess_warmup
+from utils.discord_ui_review import ReviewButton, ReviewStartView
 
 # Persisted board messages: {channel_id: message_id} of the latest interactive
 # board per channel. Lets us re-attach fresh ChessBoardViews after a bot restart
@@ -153,7 +154,7 @@ async def refresh_channel_board(channel_id: int, content: str = None) -> bool:
         result = chess_manager.get_game_result_text(channel_id)
         lines = [line for line in (content, result) if line]
         try:
-            await message.edit(content="\n".join(lines) or "Game over.", attachments=[file], view=None)
+            await message.edit(content="\n".join(lines) or "Game over.", attachments=[file], view=ReviewStartView())
             return True
         except Exception as e:
             console.log(f"[ChessBoard] Web-driven final board refresh failed in {channel_id}: {e}", "WARN")
@@ -428,6 +429,9 @@ class ChessBoardView(discord.ui.View):
             squares = chess_manager.get_movable_squares(self.channel_id)
             if squares:
                 self.add_item(ChessFromSelect(self, squares))
+        if chess_manager.is_game_over(self.channel_id):
+            # this view gets stopped on game over, so only the persistent review button can still work
+            self.add_item(ReviewButton(row=4))
         self.add_item(ChessRefreshButton(self))
         self.add_item(ChessResignButton(self))
         self.add_item(ChessNewGameButton(self))

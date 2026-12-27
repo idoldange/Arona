@@ -17,6 +17,7 @@ PAGES = {
     "fun": ("🎮", "Games & songs", 0, "🎮 Fun stuff", (
         "♟️ **Play chess with me**\n`!arona chess start`\n\n"
         "⚔️ **Play chess with a friend**\n`!arona chess challenge @friend`\n\n"
+        "📊 **See your mistakes after a game**\n`!arona chess review`\n\n"
         "🎤 **Make me sing**\n`!arona synth`\n\n"
         "-# Harder chess = bigger number: `!arona chess start 2000`\n"
         "-# Lost the board? `!arona chess board`\n"

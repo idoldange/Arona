@@ -11,6 +11,8 @@ if (/iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navig
 //   captured-pieces display.
 // - Right panel: mode title (Play vs Arona / PvP Game), move list, resign button
 //   for both modes; take-back and hint buttons only in engine games (no undo in PvP).
+import { createReview } from "./review.js"
+
 const PIECE_NAMES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" }
 const PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9 }
 const FULL_COUNT = { p: 8, n: 2, b: 2, r: 2, q: 1 }
@@ -1309,6 +1311,7 @@ function renderPanel(map) {
     syncEloRow()
     applyTheme()
     if (state.over) {
+        if (state.moves.length) actions.appendChild(actionBtn("📊 Review game", "secondary", () => review.open()))
         if (state.you.role !== "spectator" || state.mode === "engine") {
             actions.appendChild(actionBtn("↻ New game", "secondary", apiNewGame))
         }
@@ -1348,6 +1351,8 @@ function apiHeaders() {
     if (!auth) return {}
     return { "Authorization": `Bearer ${auth.token}`, "X-Channel-Id": auth.channelId }
 }
+
+const review = createReview((path, ms) => apiGet(path, ms))
 
 async function apiGet(path, timeoutMs = 15000) {
     const res = await fetch(path, { headers: apiHeaders(), signal: AbortSignal.timeout(timeoutMs) })
