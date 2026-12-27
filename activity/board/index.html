@@ -232,6 +232,9 @@
             font-size: 12px; color: var(--text-dim);
         }
         .elo-row[hidden] { display: none; }
+        .elo-row input[type="number"] { width: 4.6ch; box-sizing: content-box; padding: 0 3px; border: 0; border-bottom: 1px dashed currentColor; border-radius: 0; background: transparent; color: inherit; font: inherit; font-weight: 700; text-align: center; cursor: text; touch-action: auto; user-select: text; -moz-appearance: textfield; appearance: textfield; }
+        .elo-row input[type="number"]::-webkit-inner-spin-button, .elo-row input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+        .elo-row input[type="number"]:focus { outline: 2px solid #779556; border-bottom-color: transparent; border-radius: 3px; }
         .elo-row span { flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .elo-row input[type="range"] { flex: 1; min-width: 0; height: 18px; accent-color: #779556; }
         #overlay {
@@ -717,8 +720,8 @@
             <div class="moves" id="moves"></div>
             <div class="actions" id="actions"></div>
             <div class="elo-row" id="elo" hidden>
-                <span id="elo-label">⚡ Arona ~1500 elo</span>
-                <input id="elo-slider" type="range" min="400" max="3190" step="10" value="1500"
+                <span class="elo-text"><span id="elo-label">⚡ Arona</span> <input id="elo-num" type="number" inputmode="numeric" min="400" max="3600" step="10" value="1500" aria-label="Arona elo" title="Tap to type a number"> elo</span>
+                <input id="elo-slider" type="range" min="400" max="3600" step="10" value="1500"
                        title="Arona's strength — applies immediately">
             </div>
         </aside>

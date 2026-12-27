@@ -11,15 +11,22 @@ import time
 from PIL import Image, ImageDraw, ImageFont
 from typing import Union, Tuple, Optional
 from console import console
+from games import chess_full
 from games.chess_style import choose_move
 from config import (
     CHESS_ENGINE_PATH,
     CHESS_ENGINE_DEFAULT_ELO,
     CHESS_ENGINE_MIN_ELO,
     CHESS_ENGINE_MAX_ELO,
+    CHESS_FULL_POWER_MIN_TIME,
+    CHESS_FULL_POWER_MAX_TIME,
+    CHESS_FULL_POWER_THREADS,
+    CHESS_FULL_POWER_HASH_MB,
     CHESS_ENGINE_MOVE_TIME,
     CHESS_ENGINE_THINK_TIME,
 )
+
+FULL_POWER_ABOVE = 3190  # Stockfish's highest UCI_Elo
 
 class DiscordChessManager:
     def __init__(self):
@@ -780,6 +787,30 @@ class DiscordChessManager:
         elapsed = max(0.0, time.monotonic() - stored)
         return max(0.0, float(CHESS_ENGINE_MOVE_TIME) - elapsed)
 
+    async def _set_strength(self, engine, elo: int):
+        """Up to Stockfish's own UCI_Elo ceiling: limited to `elo`. Above it: full power."""
+        opt = engine.options.get("UCI_Elo")
+        ceiling = getattr(opt, "max", None) or FULL_POWER_ABOVE
+        full = elo > ceiling
+        options = {}
+        if "UCI_LimitStrength" in engine.options:
+            options["UCI_LimitStrength"] = not full
+        if opt is not None and not full:
+            options["UCI_Elo"] = max(getattr(opt, "min", None) or CHESS_ENGINE_MIN_ELO, elo)
+        if full:
+            if "Threads" in engine.options:
+                options["Threads"] = max(1, min(CHESS_FULL_POWER_THREADS, os.cpu_count() or 1))
+            if "Hash" in engine.options:
+                options["Hash"] = CHESS_FULL_POWER_HASH_MB
+        if options:
+            await engine.configure(options)
+
+    def _full_power_time(self, elo: int) -> float:
+        """Seconds per move at full power, scaled between the two config values."""
+        span = max(1, CHESS_ENGINE_MAX_ELO - FULL_POWER_ABOVE)
+        k = min(1.0, max(0, elo - FULL_POWER_ABOVE) / span)
+        return CHESS_FULL_POWER_MIN_TIME + (CHESS_FULL_POWER_MAX_TIME - CHESS_FULL_POWER_MIN_TIME) * k
+
     def _dynamic_think_time(self, board) -> float:
         """
         Pick how long (seconds) the engine should search this position.
@@ -818,42 +849,42 @@ class DiscordChessManager:
 
         # Pause so the user actually sees their move on the board before Arona
         # starts searching (the remaining CHESS_ENGINE_MOVE_TIME window).
-        start_wait = self._engine_start_wait(channel_id)
+        start_wait = 0 if elo > FULL_POWER_ABOVE else self._engine_start_wait(channel_id)
         if start_wait > 0:
             await asyncio.sleep(start_wait)
 
         async with lock:
+            engine = None
             try:
-                transport, engine = await chess.engine.popen_uci(self.engine_path)
+                if elo <= FULL_POWER_ABOVE:
+                    transport, engine = await chess.engine.popen_uci(self.engine_path)
             except Exception as e:
                 console.log(f"Failed to start chess engine at {self.engine_path}: {e}", "ERROR")
                 return False, f"Failed to start the chess engine: {e}", None
 
             try:
-                options = {}
-                if "UCI_LimitStrength" in engine.options:
-                    options["UCI_LimitStrength"] = True
-                if "UCI_Elo" in engine.options:
-                    opt = engine.options["UCI_Elo"]
-                    lo = getattr(opt, "min", None) or CHESS_ENGINE_MIN_ELO
-                    hi = getattr(opt, "max", None) or CHESS_ENGINE_MAX_ELO
-                    options["UCI_Elo"] = max(lo, min(hi, elo))
-                if options:
-                    await engine.configure(options)
+                if engine is not None:
+                    await self._set_strength(engine, elo)
 
                 # Search for a complexity-scaled amount of time: simple moves play out
                 # almost instantly, tricky positions get more thinking room, and
                 # CHESS_ENGINE_THINK_TIME is a safety ceiling.
-                think = self._dynamic_think_time(board)
+                full_power = elo > FULL_POWER_ABOVE
+                think = self._full_power_time(elo) if full_power else self._dynamic_think_time(board)
                 engine_color = "white" if board.turn == chess.WHITE else "black"
                 clock_left = self._clock_remaining(channel_id, engine_color)
                 if clock_left is not None:
                     # Never burn more than a small slice of the remaining clock on one move.
                     think = max(0.05, min(think, clock_left * 0.08))
                 try:
-                    move = await choose_move(engine, board, elo, think)
+                    if full_power:  # no Arona style at full power: it trades strength for personality
+                        move = await chess_full.play(self.engine_path, board, think, channel_id)
+                    else:
+                        move = await choose_move(engine, board, elo, think)
                 except Exception as e:
-                    console.log(f"Arona style move failed, using plain engine move: {e}", "WARN")
+                    console.log(f"Arona move failed, using plain engine move: {e}", "WARN")
+                    if engine is None:  # full power has no per-move engine yet
+                        transport, engine = await chess.engine.popen_uci(self.engine_path)
                     move = (await engine.play(board, chess.engine.Limit(time=think))).move
                 if move is None:
                     return False, "Engine returned no move (game likely over).", None
@@ -882,7 +913,8 @@ class DiscordChessManager:
                 return False, f"Arona failed to produce a move: {e}", None
             finally:
                 try:
-                    await engine.quit()
+                    if engine is not None:
+                        await engine.quit()
                 except Exception:
                     pass
 
@@ -909,16 +941,7 @@ class DiscordChessManager:
                 console.log(f"Failed to start chess engine for hint in {channel_id}: {e}", "ERROR")
                 return None
             try:
-                options = {}
-                if "UCI_LimitStrength" in engine.options:
-                    options["UCI_LimitStrength"] = True
-                if "UCI_Elo" in engine.options:
-                    opt = engine.options["UCI_Elo"]
-                    lo = getattr(opt, "min", None) or CHESS_ENGINE_MIN_ELO
-                    hi = getattr(opt, "max", None) or CHESS_ENGINE_MAX_ELO
-                    options["UCI_Elo"] = max(lo, min(hi, elo))
-                if options:
-                    await engine.configure(options)
+                await self._set_strength(engine, elo)
                 result = await engine.play(board, chess.engine.Limit(time=time_limit))
                 hint = result.move
                 if hint is not None and hint in board.legal_moves:

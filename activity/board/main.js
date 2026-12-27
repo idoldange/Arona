@@ -383,7 +383,7 @@ function maybeJingle(prev) {
 function closeBgmList() { const list = $("bgm-list"); if (list) { list.hidden = true } }
 
 // ── thanh trượt Elo cho PvE: keo thay do manh cua Arona, gui len server luc nhan New game ──
-const ELO_MIN = 400, ELO_MAX = 3190
+const ELO_MIN = 400, ELO_MAX = 3600, ELO_FULL_ABOVE = 3190
 let eloShown = null          // gia tri slider hien tai (null = chua keo lay, theo state.elo)
 
 function eloSaved() {
@@ -413,8 +413,14 @@ function syncEloRow() {
     slider.max = String(ELO_MAX)
     slider.step = "10"
     slider.value = String(val)
-    $("elo-label").textContent = `⚡ Arona ~${val} elo`
+    showElo(val)
     updateBotEloLabel()
+}
+
+function showElo(val) {
+    $("elo-label").textContent = val > ELO_FULL_ABOVE ? "🔥 FULL POWER" : "⚡ Arona"
+    const box = $("elo-num")
+    if (document.activeElement !== box) box.value = String(val)      // never overwrite what is being typed
 }
 
 ;(function initElo() {
@@ -432,10 +438,21 @@ function syncEloRow() {
     slider.addEventListener("pointerdown", (ev) => { dragging = true; try { slider.setPointerCapture(ev.pointerId) } catch (e) {} setFromX(ev.clientX); ev.preventDefault() })
     slider.addEventListener("pointermove", (ev) => { if (dragging) setFromX(ev.clientX) })
     for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) slider.addEventListener(t, () => { dragging = false })
+    const box = $("elo-num")
+    box.addEventListener("focus", () => box.select())      // tap the number -> just type the new one
+    box.addEventListener("keydown", (ev) => { if (ev.key === "Enter") box.blur() })
+    box.addEventListener("change", () => {
+        const typed = parseInt(box.value, 10)
+        if (Number.isFinite(typed)) {
+            slider.value = String(Math.max(ELO_MIN, Math.min(ELO_MAX, typed)))
+            slider.dispatchEvent(new Event("input", { bubbles: true }))
+        }
+        box.value = slider.value
+    })
     slider.addEventListener("input", (ev) => {
         // Chi phat am 1 lan luc nhan chuot xuong (listener pointerdown toan cuc), keo thanh truot thi im lang.
         eloShown = Math.max(ELO_MIN, Math.min(ELO_MAX, Number(ev.target.value) || 1500))
-        $("elo-label").textContent = `⚡ Arona ~${eloShown} elo`
+        showElo(eloShown)
         updateBotEloLabel()
         localStorage.setItem("arona-elo", String(eloShown))
         // Ap dung ngay cho van dang choi: debounce roi bao server doi suc manh engine.

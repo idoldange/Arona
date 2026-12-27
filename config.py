@@ -120,7 +120,14 @@ MAX_SCHEULED_TASK_RETRIES = 5  # Max retries for a failed scheduled task before 
 CHESS_ENGINE_PATH        = None
 CHESS_ENGINE_DEFAULT_ELO = 1500
 CHESS_ENGINE_MIN_ELO     = 400
-CHESS_ENGINE_MAX_ELO     = 3190
+CHESS_ENGINE_MAX_ELO     = 3600
+# Full power (slider above 3190): seconds per move goes from MIN (just above 3190) to MAX (top of slider)
+CHESS_FULL_POWER_MIN_TIME = 1.0
+CHESS_FULL_POWER_MAX_TIME = 3.0
+CHESS_FULL_POWER_THREADS  = 12    # CPU threads for Stockfish at full power
+CHESS_FULL_POWER_HASH_MB  = 1024  # Stockfish memory at full power
+CHESS_PONDER              = True  # full power only: think during the player's turn (faster replies, uses CPU)
+CHESS_PONDER_MAX_SECONDS  = 120   # stop pondering and free the engine after this long without a move
 CHESS_ENGINE_MOVE_TIME   = 0.5   # seconds to let the user see their move before Arona starts thinking
 CHESS_ENGINE_THINK_TIME  = 60.0  # safety ceiling (seconds) per engine search; actual time scales with position complexity
 

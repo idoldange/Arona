@@ -167,6 +167,7 @@ from console.command import *
 from typing import Dict, Tuple, Union, List, Any
 from games.chess import chess_manager
 from games.chess_style import warmup as chess_warmup, shutdown as chess_style_shutdown
+from games import chess_full
 # extracted modules
 from utils.tool_status import get_function_execution_message, get_function_done_message
 from utils.tool_schemas import get_gemini_tools, validate_tool_args
@@ -10769,6 +10770,7 @@ async def graceful_shutdown(exit_code=0):
     await desktop_manager.close_all()
   try:
     await chess_style_shutdown()
+    await chess_full.shutdown()
   except Exception as e:
     console.log(f"Failed to stop Maia: {e}", "WARN")
   console.log("\033[31m[SHUTDOWN] Shutting down bot...\033[0m", "INFO")
