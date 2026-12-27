@@ -167,7 +167,8 @@ class ModelSelectView(discord.ui.View):
             description=(
                 f"Current: `{self.current or 'Default (auto)'}`\n"
                 "Pick a model below. If your chosen model gets rate-limited, Arona will tell you "
-                "instead of silently switching — run `!arona model` again to pick another one."
+                "instead of silently switching — run `!arona model` again to pick another one.\n\n"
+                "### 🌐 Not Gemini?\nType `!arona endpoint` → **Add endpoint**"
             ),
             color=discord.Color.blurple(),
         )

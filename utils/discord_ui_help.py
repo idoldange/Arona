@@ -35,6 +35,7 @@ PAGES = {
     "me": ("💙", "My stuff", 0, "💙 You and me", (
         "💞 **Our bond + my mood**\n`!arona bond`\n\n"
         "📸 **Our memories**\n`!arona timeline`\n\n"
+        "🔗 **Link 2 accounts**\n`!arona link`\n\n"
         "🔢 **Messages left today**\n`!arona quota`\n\n"
         "🗑️ **Delete everything I know about you**\n`!arona forgetme`\n\n"
         "-# Stop game tracking + delete game history: `!arona tracking opt-out` (undo: `opt-in`)"

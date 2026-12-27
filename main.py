@@ -177,6 +177,7 @@ from utils import discord_ui_timeline
 from utils.discord_ui_help import HelpView, build_help_embed
 from utils.discord_ui_review import ReviewStartView, make_review
 from games.chess_review import ReviewError
+from utils.discord_ui_link import LinkView, build_link_embed
 from utils.discord_ui import AskUserModal, MalformedRetryView, AskUserView
 from utils.discord_ui_chess import ChessBoardView, ChessChallengeView, remember_board_message, restore_board_views
 from utils.text_utils import split_message, time_utc, is_japanese
@@ -10312,6 +10313,12 @@ async def on_message(message):
       await send_with_retry(message.channel, f"-# {_res}")
       return
     await send_with_retry(message.channel, "Usage: `!arona voice join` / `!arona voice leave`")
+    return
+
+  if message.content.lower().strip() == "!arona link":
+    console.log(f"User {message.author.display_name} used !arona link", "INFO")
+    await send_with_retry(message.channel, embed=build_link_embed(), view=LinkView(
+      memory=memory, bank=bank, ask_gemini_fn=ask_gemini, lite_model=LITE_MODEL, extract_text_fn=extract_gemini_text))
     return
 
   if message.content.lower().startswith("!arona raided"):
