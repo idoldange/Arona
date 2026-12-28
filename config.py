@@ -123,7 +123,8 @@ CHESS_ENGINE_MIN_ELO     = 400
 CHESS_ENGINE_MAX_ELO     = 3600
 # Full power (slider above 3190): seconds per move goes from MIN (just above 3190) to MAX (top of slider)
 CHESS_FULL_POWER_MIN_TIME = 1.0
-CHESS_FULL_POWER_MAX_TIME = 3.0
+CHESS_FULL_POWER_MAX_TIME = 6.0
+CHESS_FULL_POWER_DYNAMIC  = True  # Stockfish decides: easy moves fast, hard ones up to the time above
 CHESS_FULL_POWER_THREADS  = 12    # CPU threads for Stockfish at full power
 CHESS_FULL_POWER_HASH_MB  = 1024  # Stockfish memory at full power
 CHESS_PONDER              = True  # full power only: think during the player's turn (faster replies, uses CPU)

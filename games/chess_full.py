@@ -10,10 +10,11 @@ import os
 import chess
 import chess.engine
 
-from config import (CHESS_FULL_POWER_HASH_MB, CHESS_FULL_POWER_THREADS,
+from config import (CHESS_FULL_POWER_DYNAMIC, CHESS_FULL_POWER_HASH_MB, CHESS_FULL_POWER_THREADS,
                     CHESS_PONDER, CHESS_PONDER_MAX_SECONDS)
 from console import console
 
+_CLOCK_FACTOR = 2.0  # pretend clock = cap x this, for 10 moves
 _engine = None
 _lock = asyncio.Lock()  # shared by every channel: only one full-power search at a time
 _idle: "asyncio.Task | None" = None
@@ -49,6 +50,14 @@ def _cancel_idle():
         _idle.cancel()
 
 
+def _limit(seconds: float) -> chess.engine.Limit:
+    """`seconds` is always the hard cap. Dynamic adds a pretend clock so Stockfish can stop sooner."""
+    if not CHESS_FULL_POWER_DYNAMIC:
+        return chess.engine.Limit(time=seconds)
+    clock = seconds * _CLOCK_FACTOR
+    return chess.engine.Limit(time=seconds, white_clock=clock, black_clock=clock, remaining_moves=10)
+
+
 async def play(path: str, board: chess.Board, seconds: float, game) -> "chess.Move | None":
     global _engine, _idle
     async with _lock:
@@ -57,7 +66,7 @@ async def play(path: str, board: chess.Board, seconds: float, game) -> "chess.Mo
             try:
                 if _engine is None:
                     _engine = await _start(path)
-                result = await _engine.play(board.copy(), chess.engine.Limit(time=seconds),
+                result = await _engine.play(board.copy(), _limit(seconds),
                                             game=game, ponder=CHESS_PONDER)
                 break
             except chess.engine.EngineError as e:
