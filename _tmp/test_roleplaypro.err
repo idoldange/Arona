@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  File "C:\arona\_tmp\test_roleplaypro.py", line 5, in <module>
+    os.chdir(REPO)
+FileNotFoundError: [WinError 2] The system cannot find the file specified: 'C:\\arona\\hina-roleplay-ai'
