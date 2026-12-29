@@ -27,6 +27,7 @@ from config import (
 )
 
 FULL_POWER_ABOVE = 3190  # Stockfish's highest UCI_Elo
+MITTENS_ELO = 1  # easter egg: listed as 1 elo, actually plays at full power
 
 class DiscordChessManager:
     def __init__(self):
@@ -615,7 +616,13 @@ class DiscordChessManager:
             elo = int(elo)
         except (TypeError, ValueError):
             return CHESS_ENGINE_DEFAULT_ELO
+        if elo == MITTENS_ELO:
+            return MITTENS_ELO
         return max(CHESS_ENGINE_MIN_ELO, min(CHESS_ENGINE_MAX_ELO, elo))
+
+    def is_mittens(self, channel_id) -> bool:
+        """Mittens mode: engine game listed at 1 elo (plays at full strength)."""
+        return self.is_engine_game(channel_id) and self.get_engine_elo(channel_id) == MITTENS_ELO
 
     def start_engine_game(self, channel_id, elo=None, user_color: str = "white", time_control=None) -> Tuple[bool, str]:
         """Start a fresh local-engine game in this channel. Player can be White or Black."""
@@ -640,9 +647,10 @@ class DiscordChessManager:
         self._init_clock(channel_id)
         self.save_games()
         self.save_engine_sessions()
+        elo_text = ("⚡ Arona 1 elo 🐱" if final_elo == MITTENS_ELO else f"~**{final_elo} ELO**")
         return True, (
             f"Game started! You're **{'White' if user_color == 'white' else 'Black'}**, "
-            f"Arona is **{engine_color}** at ~**{final_elo} ELO**.\n"
+            f"Arona is **{engine_color}** — {elo_text}.\n"
             f"Use the dropdowns on the board below to move, or type `!arona chess move <move>` (UCI or SAN, e.g. `e2e4` or `Nf3`)."
             f"{self._time_control_note(channel_id)}"
         )
@@ -685,9 +693,10 @@ class DiscordChessManager:
         self._init_clock(channel_id)
         self.save_games()
         self.save_engine_sessions()
+        elo_text = ("⚡ Arona 1 elo 🐱" if final_elo == MITTENS_ELO else f"~**{final_elo} ELO**")
         return True, (
             f"Chess game restarted! You're **{'White' if previous_color == 'white' else 'Black'}**, "
-            f"Arona is **{'Black' if previous_color == 'white' else 'White'}** at ~**{final_elo} ELO**."
+            f"Arona is **{'Black' if previous_color == 'white' else 'White'}** — {elo_text}."
             f"{self._time_control_note(channel_id)}"
         )
 
@@ -791,7 +800,7 @@ class DiscordChessManager:
         """Up to Stockfish's own UCI_Elo ceiling: limited to `elo`. Above it: full power."""
         opt = engine.options.get("UCI_Elo")
         ceiling = getattr(opt, "max", None) or FULL_POWER_ABOVE
-        full = elo > ceiling
+        full = elo > ceiling or elo == MITTENS_ELO
         options = {}
         if "UCI_LimitStrength" in engine.options:
             options["UCI_LimitStrength"] = not full
@@ -807,6 +816,8 @@ class DiscordChessManager:
 
     def _full_power_time(self, elo: int) -> float:
         """Seconds per move at full power, scaled between the two config values."""
+        if elo == MITTENS_ELO:
+            elo = CHESS_ENGINE_MAX_ELO      # same think time as the top of the slider
         span = max(1, CHESS_ENGINE_MAX_ELO - FULL_POWER_ABOVE)
         k = min(1.0, max(0, elo - FULL_POWER_ABOVE) / span)
         return CHESS_FULL_POWER_MIN_TIME + (CHESS_FULL_POWER_MAX_TIME - CHESS_FULL_POWER_MIN_TIME) * k
@@ -845,18 +856,19 @@ class DiscordChessManager:
             return False, "Time's up — the game is already over.", None
 
         elo = self.get_engine_elo(channel_id) or CHESS_ENGINE_DEFAULT_ELO
+        full_power = elo > FULL_POWER_ABOVE or elo == MITTENS_ELO
         lock = self._get_engine_lock(channel_id)
 
         # Pause so the user actually sees their move on the board before Arona
         # starts searching (the remaining CHESS_ENGINE_MOVE_TIME window).
-        start_wait = 0 if elo > FULL_POWER_ABOVE else self._engine_start_wait(channel_id)
+        start_wait = 0 if full_power else self._engine_start_wait(channel_id)
         if start_wait > 0:
             await asyncio.sleep(start_wait)
 
         async with lock:
             engine = None
             try:
-                if elo <= FULL_POWER_ABOVE:
+                if not full_power:
                     transport, engine = await chess.engine.popen_uci(self.engine_path)
             except Exception as e:
                 console.log(f"Failed to start chess engine at {self.engine_path}: {e}", "ERROR")
@@ -869,7 +881,7 @@ class DiscordChessManager:
                 # Search for a complexity-scaled amount of time: simple moves play out
                 # almost instantly, tricky positions get more thinking room, and
                 # CHESS_ENGINE_THINK_TIME is a safety ceiling.
-                full_power = elo > FULL_POWER_ABOVE
+                full_power = elo > FULL_POWER_ABOVE or elo == MITTENS_ELO
                 think = self._full_power_time(elo) if full_power else self._dynamic_think_time(board)
                 engine_color = "white" if board.turn == chess.WHITE else "black"
                 clock_left = self._clock_remaining(channel_id, engine_color)

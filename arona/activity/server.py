@@ -947,6 +947,17 @@ async def _chess_state(channel_id: int, uid: int, guild_id: int | None) -> dict:
     white = await profile(white_seated or 0, white_bot)
     black = await profile(black_seated or 0, black_bot)
     over = chess_manager.is_game_over(channel_id)
+    last_move = board.peek() if board.move_stack else None
+    last_capture = None
+    if last_move is not None:
+        try:
+            prev = board.copy()
+            prev.pop()
+            captured_piece = prev.piece_at(last_move.to_square)
+            if captured_piece is not None:
+                last_capture = captured_piece.symbol().lower()
+        except Exception:
+            last_capture = None
     return {
         "active": True,
         "mode": "pvp" if is_pvp else "engine",
@@ -957,8 +968,10 @@ async def _chess_state(channel_id: int, uid: int, guild_id: int | None) -> dict:
         "result": chess_manager.get_game_result_text(channel_id),
         "winner": chess_manager.get_winner_color(channel_id) if over else None,
         "elo": elo,
+        "mittens": not is_pvp and elo == 1,
         "moves": chess_manager.get_move_history(channel_id),
-        "last_move": board.peek().uci() if board.move_stack else None,
+        "last_move": last_move.uci() if last_move else None,
+        "last_capture": last_capture,
         "legal_moves": sorted(m.uci() for m in board.legal_moves) if not over else [],
         "you": {"id": str(uid), "role": _chess_role(channel_id, uid)},
         "white": white,

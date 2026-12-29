@@ -141,6 +141,9 @@
             z-index: 2;
         }
         .piece.dragging { z-index: 50; cursor: grabbing; }
+        #board, #board * { touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+        .sq.drag-over { box-shadow: inset 0 0 0 4px rgba(255,255,255,.85); }
+        .sq.drag-over::after { content: ""; position: absolute; inset: -50%; border-radius: 50%; background: rgba(0,0,0,.18); pointer-events: none; z-index: 1; }
         .sq .target {
             position: absolute; inset: 0;
             display: grid; place-items: center;
@@ -506,6 +509,58 @@
             background: var(--ba-bubble-r); clip-path: polygon(0 0, 100% 50%, 0 100%);
         }
 
+        /* ===== Mittens easter egg (elo 1): cat ears / whiskers + laser eyes ===== */
+        .plate .mittens-ear { display: none; position: absolute; z-index: 5; pointer-events: none; max-width: none; }
+        html[data-theme="classic"] .plate.mittens-avatar { display: inline-block; position: relative; flex: none; line-height: 0; }
+        html[data-theme="classic"] .plate.mittens-avatar .mittens-ear { display: block; width: 53%; left: 25%; top: 1%; }
+        html[data-theme^="ba"] .plate.mittens-avatar .mittens-ear { display: block; width: 42%; left: 29%; top: 2%; }
+        .plate.mittens-avatar::after {
+            content: ""; position: absolute; inset: 0; z-index: 6; pointer-events: none; opacity: 0;
+            background:
+                radial-gradient(ellipse 9% 12% at var(--eye0-x, 40%) var(--eye0-y, 44%), #fff 0 16%, #ff2a2a 34%, rgba(255,30,30,.8) 56%, transparent 78%),
+                radial-gradient(ellipse 9% 12% at var(--eye1-x, 62%) var(--eye1-y, 47%), #fff 0 16%, #ff2a2a 34%, rgba(255,30,30,.8) 56%, transparent 78%);
+            filter: drop-shadow(0 0 3px #fff) drop-shadow(0 0 7px #ff1010) drop-shadow(0 0 14px rgba(255,0,0,.9));
+        }
+        .plate.mittens-avatar.eye-flash::after { animation: mittens-eye-flash 100ms linear; }
+        @keyframes mittens-eye-flash {
+            0% { opacity: 0; }
+            15% { opacity: 1; }
+            70% { opacity: 1; }
+            100% { opacity: 0; }
+        }
+        .moves.chat .mittens-chat-wrap {
+            position: relative; flex: none; display: inline-block;
+            width: clamp(40px, 13.4cqw, 64px); height: clamp(40px, 13.4cqw, 64px);
+        }
+        .moves.chat .mittens-chat-wrap .msg-avatar { width: 100%; height: 100%; display: block; position: relative; z-index: 1; }
+        .mittens-chat-frame {
+            position: absolute; inset: 0; z-index: 2; pointer-events: none;
+            -webkit-mask: radial-gradient(circle at 50% 50%, transparent calc(50% - 0.3px), #000 50%);
+            mask: radial-gradient(circle at 50% 50%, transparent calc(50% - 0.3px), #000 50%);
+        }
+        .mittens-chat-ear { position: absolute; width: 88%; left: 6%; top: -2.1%; max-width: none; pointer-events: none; }
+        .mittens-chat-whisk { position: absolute; z-index: 3; width: 76%; left: 12%; top: 47%; max-width: none; pointer-events: none; }
+        #mittens-fx { position: fixed; inset: 0; z-index: 59; pointer-events: none; overflow: hidden; }
+        .mittens-beam {
+            position: absolute; left: 0; top: 0; height: 3px; transform-origin: 0 50%; border-radius: 99px;
+            background: linear-gradient(90deg, #fff 0%, #ff9a9a 6%, #ff2020 20%, #ff1010 100%);
+            box-shadow: 0 0 2px #ff5a5a, 0 0 4px rgba(255,0,0,.7);
+            transition: opacity 160ms linear;
+        }
+        .mittens-eye-flare {
+            position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%;
+            background: radial-gradient(circle, #fff 0 20%, #ffe1e1 34%, rgba(255,80,80,.95) 54%, rgba(255,0,0,0) 74%);
+            filter: drop-shadow(0 0 5px #ff2a2a);
+        }
+        .mittens-blast-piece {
+            position: fixed; pointer-events: none; background-size: contain;
+            background-repeat: no-repeat; background-position: center;
+        }
+        .mittens-explosion {
+            position: fixed; pointer-events: none; transform: translate(-50%, -50%);
+            image-rendering: pixelated; user-select: none;
+        }
+
         /* tin nhan cua Arona: ba cham dang soan + tin nhan thoai */
         .talk-classic { align-self: flex-start; width: fit-content; max-width: 90%; margin: 6px 8px; padding: .36em .7em; border-radius: .4em; background: #4c5b73; color: #fff; white-space: normal; }
         .typing { display: flex; align-items: center; gap: 4px; height: 1.4em; }
@@ -688,6 +743,7 @@
                 <span class="plate">
                     <img class="avatar" id="top-avatar" alt="">
                     <span class="avatar letter" id="top-avatar-lg" hidden></span>
+                    <img class="mittens-ear" src="/mittens-ears.png" alt="">
                 </span>
                 <div class="who">
                     <div class="name" id="top-name"></div>
@@ -705,6 +761,7 @@
                 <span class="plate">
                     <img class="avatar" id="bottom-avatar" alt="">
                     <span class="avatar letter" id="bottom-avatar-lg" hidden></span>
+                    <img class="mittens-ear" src="/mittens-ears.png" alt="">
                 </span>
                 <div class="who">
                     <div class="name" id="bottom-name"></div>
@@ -720,7 +777,7 @@
             <div class="moves" id="moves"></div>
             <div class="actions" id="actions"></div>
             <div class="elo-row" id="elo" hidden>
-                <span class="elo-text"><span id="elo-label">⚡ Arona</span> <input id="elo-num" type="number" inputmode="numeric" min="400" max="3600" step="10" value="1500" aria-label="Arona elo" title="Tap to type a number"> elo</span>
+                <span class="elo-text"><span id="elo-label">⚡ Arona</span> <input id="elo-num" type="number" inputmode="numeric" min="1" max="3600" step="1" value="1500" aria-label="Arona elo" title="Tap to type a number"> <span id="elo-suffix">elo</span></span>
                 <input id="elo-slider" type="range" min="400" max="3600" step="10" value="1500"
                        title="Arona's strength — applies immediately">
             </div>
@@ -778,9 +835,9 @@
     <iframe id="overlay-frame" src="about:blank"></iframe>
     <button id="overlay-skip" class="btn">Continue</button>
 </div>
-<div id="gate"><iframe src="/loading/loading.html?v=13" style="position:absolute;inset:0;width:100%;height:100%;display:block;border:none;background:#000;" allow="autoplay"></iframe></div>
+<div id="gate"><iframe src="/loading/loading.html?v=15" style="position:absolute;inset:0;width:100%;height:100%;display:block;border:none;background:#000;" allow="autoplay"></iframe></div>
 <script type="module" src="/arona-boot.js?v=12"></script>
-<script type="module" src="/arona-board.js?v=24"></script>
+<script type="module" src="/arona-board.js?v=40"></script>
 <script type="module" src="/arona-fx.js?v=12"></script>
 </body>
 </html>

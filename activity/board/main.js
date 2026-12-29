@@ -27,6 +27,8 @@ let busy = false            // a mutating request is in flight
 let optimistic = null       // {from, to} square idx of OUR move while its POST is in flight -> piece snaps instantly
 let lastAnimatedUci = ""    // last move already slid on screen; skip re-animating the same one (server echo, self echo)
 let prevFen = null          // FEN before the latest state replace: used to detect captures by the moving side
+let blastHidden = null      // {sq, color, fen} king blasted off the board by a Mittens checkmate
+let eyeFlashTimer = 0
 let stopPoll = false
 let clockSnap = null        // latest clock snapshot + receipt time; the countdown runs locally between polls
 let slotColor = { top: "black", bottom: "white" }   // which side's clock each player bar shows
@@ -331,8 +333,14 @@ function maybeJingle(prev) {
     if (jinglePlayedKey === key) return
     jinglePlayedKey = key
     stopBgm()                                                // coi BGM de nghe ro jingle ket qua
-    if (state.winner === myColor()) { showResultOverlay("victory"); playJingle("win") }
-    else { showResultOverlay("defeat"); playJingle("defeat") }
+    const play = () => {
+        if (!state || !state.over || jinglePlayedKey !== key) return
+        if (state.winner === myColor()) { showResultOverlay("victory"); playJingle("win") }
+        else { showResultOverlay("defeat"); playJingle("defeat") }
+    }
+    // Mittens checkmate by Arona: let the laser blast the king off the board before the defeat overlay covers it.
+    if (isMittens() && /checkmate|resign/i.test(state.result || "") && state.winner !== myColor()) setTimeout(play, 2200)
+    else play()
 }
 
 // BGM UI (phan tu dem trong board.html): listeners dem bam mot lan khi module chay (dom co san roi).
@@ -383,12 +391,18 @@ function maybeJingle(prev) {
 function closeBgmList() { const list = $("bgm-list"); if (list) { list.hidden = true } }
 
 // ── thanh trượt Elo cho PvE: keo thay do manh cua Arona, gui len server luc nhan New game ──
-const ELO_MIN = 400, ELO_MAX = 3600, ELO_FULL_ABOVE = 3190
+const ELO_MIN = 400, ELO_MAX = 3600, ELO_FULL_ABOVE = 3190, ELO_MITTENS = 1
 let eloShown = null          // gia tri slider hien tai (null = chua keo lay, theo state.elo)
+let lastServerElo = null     // elo server bao lan gan nhat -> dong bo lai UI khi doi tu Discord
 
 function eloSaved() {
     const v = parseInt(localStorage.getItem("arona-elo") || "", 10)
-    return Number.isFinite(v) ? Math.max(ELO_MIN, Math.min(ELO_MAX, v)) : null
+    if (!Number.isFinite(v)) return null
+    return v === ELO_MITTENS ? ELO_MITTENS : Math.max(ELO_MIN, Math.min(ELO_MAX, v))
+}
+
+function eloSubText(val) {
+    return val === ELO_MITTENS ? "Estimated ~1 Elo 🐱" : `Estimated ~${val} Elo`
 }
 
 // Keo thanh truot -> dong "Estimated ~N Elo" o thanh ten cua Arona doi theo ngay (khong cho toi lan render sau).
@@ -396,7 +410,7 @@ function updateBotEloLabel() {
     if (!state || !eloShown) return
     for (const slot of ["top", "bottom"]) {
         const sub = $(`${slot}-sub`)
-        if (sub && sub.textContent.startsWith("Estimated")) sub.textContent = `Estimated ~${eloShown} Elo`
+        if (sub && sub.textContent.startsWith("Estimated")) sub.textContent = eloSubText(eloShown)
     }
 }
 
@@ -405,20 +419,35 @@ function syncEloRow() {
     if (!row) return
     row.hidden = !(state && state.active && state.mode === "engine")
     if (row.hidden) return
-    if (!eloShown) { eloShown = eloSaved() || Number(state && state.elo) || 1500 }
-    const val = Math.max(ELO_MIN, Math.min(ELO_MAX, Math.round(eloShown / 10) * 10))
+    const serverElo = state.elo != null ? Number(state.elo) : null
+    if (serverElo !== null && serverElo !== lastServerElo) {
+        lastServerElo = serverElo
+        eloShown = serverElo        // server la nguon that (vd bat mittens bang lenh Discord)
+    }
+    if (!eloShown) { eloShown = eloSaved() || serverElo || 1500 }
+    const val = eloShown === ELO_MITTENS
+        ? ELO_MITTENS
+        : Math.max(ELO_MIN, Math.min(ELO_MAX, Math.round(eloShown / 10) * 10))
     eloShown = val
     const slider = $("elo-slider")
     slider.min = String(ELO_MIN)
     slider.max = String(ELO_MAX)
     slider.step = "10"
-    slider.value = String(val)
+    slider.value = String(Math.max(ELO_MIN, Math.min(ELO_MAX, val)))
     showElo(val)
     updateBotEloLabel()
 }
 
 function showElo(val) {
-    $("elo-label").textContent = val > ELO_FULL_ABOVE ? "🔥 FULL POWER" : "⚡ Arona"
+    const label = $("elo-label")
+    const suffix = $("elo-suffix")
+    if (val === ELO_MITTENS) {
+        label.textContent = "⚡ Arona"
+        if (suffix) suffix.textContent = "elo 🐱"
+    } else {
+        label.textContent = val > ELO_FULL_ABOVE ? "🔥 FULL POWER" : "⚡ Arona"
+        if (suffix) suffix.textContent = "elo"
+    }
     const box = $("elo-num")
     if (document.activeElement !== box) box.value = String(val)      // never overwrite what is being typed
 }
@@ -444,10 +473,18 @@ function showElo(val) {
     box.addEventListener("change", () => {
         const typed = parseInt(box.value, 10)
         if (Number.isFinite(typed)) {
-            slider.value = String(Math.max(ELO_MIN, Math.min(ELO_MAX, typed)))
-            slider.dispatchEvent(new Event("input", { bubbles: true }))
+            const val = typed === ELO_MITTENS
+                ? ELO_MITTENS
+                : Math.max(ELO_MIN, Math.min(ELO_MAX, Math.round(typed / 10) * 10))
+            slider.value = String(Math.max(ELO_MIN, Math.min(ELO_MAX, val)))
+            eloShown = val
+            showElo(val)
+            updateBotEloLabel()
+            localStorage.setItem("arona-elo", String(val))
+            clearTimeout(eloTimer)
+            apiPostRaw("/api/chess/elo", { elo: val }).catch(() => {})
         }
-        box.value = slider.value
+        box.value = String(eloShown != null ? eloShown : slider.value)
     })
     slider.addEventListener("input", (ev) => {
         // Chi phat am 1 lan luc nhan chuot xuong (listener pointerdown toan cuc), keo thanh truot thi im lang.
@@ -820,6 +857,14 @@ function parseFen(fen) {
     return map
 }
 
+function isMittens() {
+    return Boolean(state && state.mode === "engine" && (state.mittens || Number(state.elo) === ELO_MITTENS))
+}
+
+function aronaColor() {
+    return state && state.white && state.white.is_bot ? "white" : "black"
+}
+
 function capturedList(map, color) {
     // Pieces of `color` that are missing from the board, i.e. what the OTHER side
     // captured. Promotion skews counts (two queens) — clamp at zero per piece type.
@@ -889,7 +934,7 @@ function showLoading() {
     if (optBtn) optBtn.hidden = true      // nut Options chi hien khi ban co da len
     closeOptions()
     if (!gate.querySelector("iframe")) {
-        gate.innerHTML = '<iframe src="/loading/loading.html?v=13" style="position:absolute;inset:0;width:100%;height:100%;display:block;border:none;background:#000;" allow="autoplay"></iframe>'
+        gate.innerHTML = '<iframe src="/loading/loading.html?v=15" style="position:absolute;inset:0;width:100%;height:100%;display:block;border:none;background:#000;" allow="autoplay"></iframe>'
     }
 }
 
@@ -906,6 +951,8 @@ function render() {
     // DUNG dung style.display = "": xoa inline thi computed fallback ve rule
     // "#root { display: none }" trong board.html -> ban co (root) an cam mai mai.
     $("root").style.display = "block"
+
+    if (blastHidden && (!state.over || state.fen !== blastHidden.fen)) blastHidden = null
 
     const map = parseFen(state.fen)
     // Optimistic: khi nuoc cua ta chua duoc server xac nhan, tu di chuyen quan trong ban co tam thoi.
@@ -950,7 +997,7 @@ function render() {
         const dotOrRing = legal && piece ? "ring" : (legal ? "dot" : null)
         renderSquare(cell, {
             light: (cell.dr + cell.dc) % 2 === 0,
-            rankLabel: cell.dc === 0 ? String(flip ? cell.rank + 1 : 8 - cell.rank) : null,
+            rankLabel: cell.dc === 0 ? String(cell.rank + 1) : null,
             fileLabel: cell.dr === 7 ? "abcdefgh"[cell.file] : null,
             piece, selectHere, legal, dotOrRing,
             lastMove: !selOk && !selectHere && inLast,
@@ -992,9 +1039,11 @@ function bottomSeatProfile(state, color, mode) {
 
 function fillBar(slot, { seat, isYou }, color) {
     setAvatar($(`${slot}-avatar`), $(`${slot}-avatar-lg`), seat.avatar_url, seat.name)
+    const plate = $(`${slot}-avatar`) ? $(`${slot}-avatar`).parentElement : null
+    if (plate) plate.classList.toggle("mittens-avatar", Boolean(isMittens() && seat.is_bot))
     $(`${slot}-name`).textContent = seat.name || "?"
     let sub = ""
-    if (seat.is_bot && seat.elo) sub = `Estimated ~${eloShown || eloSaved() || seat.elo} Elo`      // theo thanh truot Elo
+    if (seat.is_bot && seat.elo) sub = eloSubText(eloShown || eloSaved() || seat.elo)      // theo thanh truot Elo
     else if (isYou) sub = ""
     else if (state.mode !== "pvp") sub = ""
     $(`${slot}-sub`).textContent = sub
@@ -1056,6 +1105,9 @@ function renderSquare(cell, info) {
         const piece = document.createElement("div")
         piece.className = "piece"
         piece.style.backgroundImage = `url("${pieceImg(info.piece.white ? "white" : "black", info.piece.symbol)}")`
+        if (blastHidden && blastHidden.sq === cell.sq && blastHidden.color === (info.piece.white ? "white" : "black")) {
+            piece.style.visibility = "hidden"
+        }
         if (info.actionable) {
             piece.dataset.dragSq = cell.sq
         }
@@ -1089,6 +1141,163 @@ function animateLastMove(uci) {
     pieceEl.getBoundingClientRect()      // force reflow so the start position takes effect
     pieceEl.style.transition = "transform 180ms ease-out"
     pieceEl.style.transform = ""
+}
+
+// Where Arona's eyes are inside arona.png (fractions of the picture), mapped to screen px through object-fit: cover.
+const ARONA_EYES = [[0.393, 0.444], [0.614, 0.473]]      // right one sits mostly under her hair
+function aronaEyePoints(face) {
+    const r = face.getBoundingClientRect()
+    const nw = face.naturalWidth || 399, nh = face.naturalHeight || 450
+    const scale = Math.max(r.width / nw, r.height / nh)
+    const w = nw * scale, h = nh * scale
+    return ARONA_EYES.map(([fx, fy]) => ({ x: r.left + (r.width - w) / 2 + fx * w, y: r.top + (r.height - h) / 2 + fy * h }))
+}
+
+// ── Mittens mode (elo 1) laser eyes: 100ms red flash on Arona's avatar; on checkmate the king gets blasted off ──
+function flashMittensEyes() {
+    const plates = document.querySelectorAll(".plate.mittens-avatar")
+    for (const p of plates) {
+        const face = p.querySelector(".avatar")
+        if (face) {
+            const box = p.getBoundingClientRect()
+            aronaEyePoints(face).forEach((pt, i) => {
+                p.style.setProperty(`--eye${i}-x`, `${(pt.x - box.left) / box.width * 100}%`)
+                p.style.setProperty(`--eye${i}-y`, `${(pt.y - box.top) / box.height * 100}%`)
+            })
+        }
+        p.classList.remove("eye-flash")
+        void p.offsetWidth
+        p.classList.add("eye-flash")
+    }
+    clearTimeout(eyeFlashTimer)
+    eyeFlashTimer = setTimeout(() => {
+        for (const p of document.querySelectorAll(".plate.eye-flash")) p.classList.remove("eye-flash")
+    }, 130)
+}
+
+function mittensFxLayer() {
+    let fx = $("mittens-fx")
+    if (!fx) {
+        fx = document.createElement("div")
+        fx.id = "mittens-fx"
+        document.body.appendChild(fx)
+    }
+    return fx
+}
+
+function mittensLaser() {
+    if (!state || !state.active || !isMittens()) return
+    const arona = state.white && state.white.is_bot ? "white" : "black"
+    const loser = arona === "white" ? "black" : "white"
+    const map = parseFen(state.fen)
+    let kingSq = null
+    for (let sq = 0; sq < 64; sq++) {
+        const p = map[sq]
+        if (p && p.symbol.toLowerCase() === "k" && p.white === (loser === "white")) { kingSq = sq; break }
+    }
+    if (kingSq === null) return
+    const sqEl = $("board") && $("board").querySelector(`[data-sq="${kingSq}"]`)
+    if (!sqEl) return
+    const kingRect = sqEl.getBoundingClientRect()
+    const cx = kingRect.left + kingRect.width / 2
+    const cy = kingRect.top + kingRect.height / 2
+    const plate = document.querySelector(".plate.mittens-avatar") || ($("top-avatar") && $("top-avatar").parentElement)
+    if (!plate) return
+    // Eye positions are relative to the visible avatar image (the plate in the BA themes includes its frame).
+    const face = plate.querySelector(".avatar") || plate
+    const pts = aronaEyePoints(face)
+    const mx = (pts[0].x + pts[1].x) / 2, my = (pts[0].y + pts[1].y) / 2
+    const eyes = pts.map(pt => ({ ...pt, tx: cx + pt.x - mx, ty: cy + pt.y - my }))      // exactly parallel
+    const fx = mittensFxLayer()
+    for (const eye of eyes) {
+        const dx = eye.tx - eye.x, dy = eye.ty - eye.y
+        const len = Math.max(1, Math.hypot(dx, dy))
+        const rot = document.createElement("div")
+        rot.style.cssText = `position:absolute;left:${eye.x}px;top:${eye.y - 1.5}px;width:${len}px;height:3px;transform:rotate(${Math.atan2(dy, dx)}rad);transform-origin:0 50%`
+        const beam = document.createElement("div")
+        beam.className = "mittens-beam"
+        beam.style.width = `${len}px`
+        rot.appendChild(beam)
+        fx.appendChild(rot)
+        // Bright flare right at each eye where the beam is born.
+        const flare = document.createElement("div")
+        flare.className = "mittens-eye-flare"
+        flare.style.left = `${eye.x}px`
+        flare.style.top = `${eye.y}px`
+        fx.appendChild(flare)
+        if (flare.animate) {
+            flare.animate([
+                { transform: "scale(.2)", opacity: 0 },
+                { transform: "scale(1.1)", opacity: 1, offset: 0.18 },
+                { transform: "scale(.8)", opacity: 0.9, offset: 0.7 },
+                { transform: "scale(1.5)", opacity: 0 },
+            ], { duration: 560, easing: "ease-out" }).onfinish = () => flare.remove()
+        } else setTimeout(() => flare.remove(), 560)
+        setTimeout(() => { beam.style.opacity = "0" }, 420)
+        setTimeout(() => { rot.remove() }, 620)
+    }
+    setTimeout(() => mittensBlastKing(kingSq, loser, kingRect), 220)
+}
+
+function mittensBlastKing(sq, color, rect) {
+    if (!state) return
+    blastHidden = { sq, color, fen: state.fen }
+    const orig = $("board") && $("board").querySelector(`[data-sq="${sq}"] .piece`)
+    if (orig) orig.style.visibility = "hidden"
+    const fx = mittensFxLayer()
+    const size = rect.width
+    const cx = rect.left + size / 2, cy = rect.top + size / 2
+    // Deltarune pixel explosion GIF right where the king vanishes (48x48 source, scaled pixelated).
+    const boom = document.createElement("img")
+    boom.className = "mittens-explosion"
+    boom.src = "/explosion-deltarune.gif"
+    boom.alt = ""
+    boom.draggable = false
+    const boomSize = Math.round(size * 1.5)
+    boom.style.cssText = `left:${cx}px;top:${cy}px;width:${boomSize}px;height:${boomSize}px`
+    fx.appendChild(boom)
+    setTimeout(() => boom.remove(), 1700)
+    const clone = document.createElement("div")
+    clone.className = "mittens-blast-piece"
+    clone.style.cssText = `left:${rect.left}px;top:${rect.top}px;width:${size}px;height:${size}px`
+    clone.style.backgroundImage = `url("${pieceImg(color, "k")}")`
+    fx.appendChild(clone)
+    const dir = cx > innerWidth / 2 ? -1 : 1
+    const bx = dir * (innerWidth * .55 + Math.random() * 120)
+    const by = -(innerHeight * .55 + Math.random() * 120)
+    const br = dir * (420 + Math.random() * 260)
+    if (clone.animate) {
+        clone.animate([
+            { transform: "translate(0,0) rotate(0deg) scale(1)", filter: "brightness(1)", opacity: 1 },
+            { transform: "translate(0,0) rotate(-8deg) scale(1.35)", filter: "brightness(4) sepia(1) saturate(8) hue-rotate(-45deg)", opacity: 1, offset: .18 },
+            { transform: `translate(${bx}px, ${by}px) rotate(${br}deg) scale(.15)`, filter: "brightness(2) sepia(1) saturate(9)", opacity: 0 },
+        ], { duration: 750, easing: "cubic-bezier(.22,.61,.36,1)", fill: "forwards" }).onfinish = () => clone.remove()
+    } else setTimeout(() => clone.remove(), 750)
+}
+
+function maybeMittensFx(before, after) {
+    if (!after || !after.active || after.mode !== "engine" || !(after.mittens || Number(after.elo) === ELO_MITTENS)) return
+    if (!before || !before.active) return
+    // Resigning against Arona gets the same laser as a checkmate (no new move in this transition).
+    if (!before.over && after.over && /resign/i.test(after.result || "")) {
+        if (after.winner === (after.white && after.white.is_bot ? "white" : "black")) {
+            flashMittensEyes()
+            setTimeout(() => mittensLaser(), 100)
+        }
+        return
+    }
+    const last = after.last_move
+    if (!last || last === before.last_move) return
+    const arona = after.white && after.white.is_bot ? "white" : "black"
+    const mover = after.turn === "white" ? "black" : "white"
+    if (mover !== arona) return
+    const mate = Boolean(after.over) && after.winner === arona && /checkmate/i.test(after.result || "")
+    if (mate) {
+        flashMittensEyes()
+        setTimeout(() => mittensLaser(), 100)
+    } else if (after.last_capture === "q") {
+        flashMittensEyes()
+    }
 }
 
 // ── Lich su nuoc di: Classic = bang 1. e4 e5 nhu chess.com; Blue Archive = khung chat (doi thu trai, minh phai) ──
@@ -1149,7 +1358,25 @@ function chatAvatar(seat) {
         img.className = "msg-avatar"
         img.alt = ""
         img.src = seat.avatar_url
-        return img
+        if (!(isMittens() && seat.is_bot)) return img
+        // Mittens mode: ears + whiskers as a frame on top of the round avatar, mask clips the ear base to the circle.
+        const wrap = document.createElement("span")
+        wrap.className = "mittens-chat-wrap"
+        wrap.appendChild(img)
+        const frame = document.createElement("span")
+        frame.className = "mittens-chat-frame"
+        const ear = document.createElement("img")
+        ear.className = "mittens-chat-ear"
+        ear.alt = ""
+        ear.src = "/mittens-ears.png"
+        frame.appendChild(ear)
+        wrap.appendChild(frame)
+        const whisk = document.createElement("img")
+        whisk.className = "mittens-chat-whisk"
+        whisk.alt = ""
+        whisk.src = "/mittens-whisk.png"
+        wrap.appendChild(whisk)
+        return wrap
     }
     const el = document.createElement("span")
     el.className = "msg-avatar letter"
@@ -1404,7 +1631,7 @@ async function apiError(res) {
 
 async function apiMove(fromIdx, toIdx, promotion) {
     busy = true
-    flipClockLocally()
+    try { flipClockLocally() } catch (e) { console.error(e) }
     // Di quan NGAY TAI CHO (khong cho bot tra loi): hien truoc, hoi sau.
     // Promotion tam hien con tuong cho den khi server tra FEN moi.
     const uci = squareName(fromIdx) + squareName(toIdx)
@@ -1413,11 +1640,10 @@ async function apiMove(fromIdx, toIdx, promotion) {
     const capturedNow = Boolean(parseFen(state.fen)[toIdx])      // oversquare co quan truoc khi dat = nuoc an quan (khong tinh en passant)
     sel = null
     hint = null
-    render()
-    animateLastMove(uci)
+    try { render(); animateLastMove(uci) } catch (e) { console.error(e) }
     // SFX nuoc do PHAT LUC DOI DA THA XUONG (drag-drop: pointerup; diem dau-diem cuoi: nhan o dich):
     // thuong di -> 01 tram, an quan -> 02 trung. (Con 03 chi cho tran ket thuc.)
-    sfx(capturedNow ? "capture" : "move")
+    try { sfx(capturedNow ? "capture" : "move") } catch (e) { console.error(e) }
     try {
         const beforeMove = state            // state truoc khi server xac nhan nuoc di
         prevFen = state.fen
@@ -1428,6 +1654,7 @@ async function apiMove(fromIdx, toIdx, promotion) {
         })
         optimistic = null
         render()
+        maybeMittensFx(beforeMove, state)
         maybeJingle(beforeMove)
         if (lastAnimatedUci === uci && state.over) {sfx("mate")}      // tran ket thuc do nuoc cua ta ->
     } catch (e) {
@@ -1446,6 +1673,7 @@ async function apiResign(btn) {
         const before = state
         state = await apiPost("/api/chess/resign")
         render()
+        maybeMittensFx(before, state)
         maybeJingle(before)          // resign -> thua ngay: phat jingle defeat nhu cac ket qua khac
     } catch (e) {
         toast(e.message)
@@ -1586,15 +1814,44 @@ function startDrag(ev, sq, wasSelected) {
     if (!pieceEl) return
     const rect = $("board").getBoundingClientRect()
     const size = rect.width / 8
+    if (drag) drag.stop()
     drag = { sq, pieceEl, size }
     pieceEl.classList.add("dragging")
-    applyDrag(ev, sq, pieceEl, size)
     let moved = false
-    const move = (e) => { moved = true; applyDrag(e, sq, pieceEl, size) }
-    window.addEventListener("pointermove", move)
-    window.addEventListener("pointerup", (up) => {
+    let over = null
+    const id = ev.pointerId
+    const touch = ev.pointerType === "touch"
+    const x0 = ev.clientX, y0 = ev.clientY
+    // render() just replaced the element under the finger: move the pointer to #board (which stays), or phones drop the drag
+    try { $("board").setPointerCapture(id) } catch (ignored) { /* pointer already gone */ }
+    const mark = (target) => {
+        if (over) over.classList.remove("drag-over")
+        over = target === null ? null : $("board").querySelector(`[data-sq="${target}"]`)
+        if (over) over.classList.add("drag-over")
+    }
+    if (!touch) applyDrag(ev, sq, pieceEl, size, false)
+    const move = (e) => {
+        if (e.pointerId !== id) return
+        if (!moved && Math.hypot(e.clientX - x0, e.clientY - y0) < (touch ? 8 : 3)) return      // a shaky tap is still a tap
+        moved = true
+        applyDrag(e, sq, pieceEl, size, touch)
+        mark(squareFromEvent(e))
+    }
+    const stop = () => {
         window.removeEventListener("pointermove", move)
+        window.removeEventListener("pointerup", drop)
+        window.removeEventListener("pointercancel", cancel)
+        mark(null)
+        pieceEl.classList.remove("dragging")
+        pieceEl.removeAttribute("style")
+        const art = parseFen(state.fen)[sq]
+        if (art) pieceEl.style.backgroundImage = `url("${pieceImg(art.white ? "white" : "black", art.symbol)}")`
         drag = null
+    }
+    const cancel = (e) => { if (e.pointerId === id) { stop(); render() } }
+    const drop = (up) => {
+        if (up.pointerId !== id) return
+        stop()
         const target = squareFromEvent(up)
         if (!moved) {
             // Tap (khong keo): lan dau chon moi = giu selection; nhan tiep vao quan
@@ -1612,15 +1869,22 @@ function startDrag(ev, sq, wasSelected) {
             }
         }
         render()          // drop the piece back on its square (selection persists)
-    }, { once: true })
+    }
+    drag.stop = stop
+    window.addEventListener("pointermove", move)
+    window.addEventListener("pointerup", drop)
+    window.addEventListener("pointercancel", cancel)
 }
 
-function applyDrag(ev, sq, pieceEl, size) {
+function applyDrag(ev, sq, pieceEl, size, touch) {
+    const s = touch ? size * 1.8 : size              // a finger hides a normal-sized piece: enlarge and lift it
+    const lift = touch ? size * 0.6 : 0
     pieceEl.style.position = "fixed"
-    pieceEl.style.width = `${size}px`
-    pieceEl.style.height = `${size}px`
-    pieceEl.style.left = `${ev.clientX - size / 2}px`
-    pieceEl.style.top = `${ev.clientY - size / 2}px`
+    pieceEl.style.inset = "auto"
+    pieceEl.style.width = `${s}px`
+    pieceEl.style.height = `${s}px`
+    pieceEl.style.left = `${ev.clientX - s / 2}px`
+    pieceEl.style.top = `${ev.clientY - s / 2 - lift}px`
     pieceEl.style.pointerEvents = "none"
 }
 
@@ -1659,9 +1923,10 @@ function boardSubRect(sq) {
 let polledOnceOk = false
 
 async function pollOnce() {
-    if (busy || stopPoll) return
+    if (busy || stopPoll || drag) return
     try {
         const fresh = await apiGet("/api/chess/state")
+        if (drag || busy) return
         pollError = ""
         syncClock(fresh)
         if (!state || stateKey(fresh) !== stateKey(state)) {
@@ -1670,6 +1935,7 @@ async function pollOnce() {
             state = fresh
             noteMatchStart()
             render()
+            maybeMittensFx(before, state)
             if (state.active && (!before || !before.active)) {
                 ensureJingleResolved()
                 showOverlay("/overlay/start/start.html", { autoHideMs: 3200 })      // opening title card
@@ -1743,5 +2009,8 @@ async function waitAuth() {
     }
 })()
 
-window.addEventListener("error", (ev) => { stopPoll = true; })
+window.addEventListener("error", (ev) => {
+    console.error("board error", ev.error || ev.message)
+    if (ev.message) toast(`Board error: ${ev.message}`)      // keep polling; the text helps us find the cause
+})
 

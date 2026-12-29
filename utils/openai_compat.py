@@ -31,7 +31,12 @@ def normalize_base_url(url: str) -> str:
     host = (parts.hostname or "").rstrip(".")
     if parts.scheme != "https" or parts.username or parts.password or parts.query or parts.fragment:
         raise ValueError("Base URL must be https, without credentials, query or fragment.")
-    if "." not in host or host == "localhost" or re.fullmatch(r"[\d.]+", host) or ":" in host:
+    # Block every textual-IP encoding a resolver may accept, not just plain dotted-decimal:
+    # a host made entirely of dot-separated decimal or 0x-hex labels ("0x7f.0.0.1",
+    # "2130706433") is a literal address in disguise. The per-label check below also
+    # catches a bare numeric host (no dot at all), so it subsumes the old [\d.]+ check.
+    is_ip_literal = all(re.fullmatch(r"0x[0-9a-f]+|[0-9]+", label, re.IGNORECASE) for label in host.split("."))
+    if "." not in host or host == "localhost" or is_ip_literal or ":" in host:
         raise ValueError("Base URL must use a public hostname, not an IP or local name.")
     return url
 

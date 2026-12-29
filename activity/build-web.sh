@@ -57,6 +57,8 @@ cp board/early.js web/arona-early.js
 mkdir -p web/sfx && cp sfx/*.mp3 web/sfx/
 cp board/index.html web/board.html
 cp board/index.html web/index.html
+# Mittens easter egg (cat ears / whiskers overlay for elo 1)
+cp board/mittens-ears.png board/mittens-whisk.png board/explosion-deltarune.gif web/
 
 # Editable cinematic overlay pages (start / victory / defeat) with separate assets
 if [ -d overlay ]; then mkdir -p web/overlay && cp -r overlay/. web/overlay/; fi

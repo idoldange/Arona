@@ -9926,6 +9926,9 @@ async def on_message(message):
       return
     args = chess_start_match.group(1).strip().split()
     elo_arg = next((a for a in args if a.isdigit()), None)
+    if any(a.lower() in ("mittens", "mitten") for a in args):
+      elo_arg = "1"
+      args = [a for a in args if a.lower() not in ("mittens", "mitten")]
     color_arg = next((a.lower() for a in args if a.lower() in ("white", "black")), None)
     tc_arg = next((a for a in args if "+" in a), None)
     time_control = chess_manager.parse_time_control(tc_arg) if tc_arg else None
@@ -9958,6 +9961,9 @@ async def on_message(message):
       return
     args = chess_restart_match.group(1).strip().split()
     elo_arg = next((a for a in args if a.isdigit()), None)
+    if any(a.lower() in ("mittens", "mitten") for a in args):
+      elo_arg = "1"
+      args = [a for a in args if a.lower() not in ("mittens", "mitten")]
     color_arg = next((a.lower() for a in args if a.lower() in ("white", "black")), None)
     tc_arg = next((a for a in args if "+" in a), None)
     if any(a.lower() in ("untimed", "notime") for a in args):
@@ -10118,8 +10124,8 @@ async def on_message(message):
     await send_with_retry(
       message.channel,
       "Usage:\n"
-      "`!arona chess start [elo] [white|black] [min+sec]` — start a game vs the engine (default White, e.g. `3+2` for a 3 min + 2 s blitz clock)\n"
-      "`!arona chess restart [elo] [white|black] [min+sec|untimed]` — reset the board, keep or replace elo/color/clock\n"
+      "`!arona chess start [elo|mittens] [white|black] [min+sec]` — start a game vs the engine (default White, e.g. `3+2` for a 3 min + 2 s blitz clock; `mittens` or `1` = Mittens mode, 1 elo that plays at full power)\n"
+      "`!arona chess restart [elo|mittens] [white|black] [min+sec|untimed]` — reset the board, keep or replace elo/color/clock\n"
       "`!arona chess challenge @user [white|black] [min+sec]` — challenge another member to PvP (you pick your side, optional clock)\n"
       "`!arona chess board` — show the interactive click-to-move board for the current game\n"
       "`!arona chess review` — see the mistakes in your last finished game\n"

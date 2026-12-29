@@ -40,7 +40,13 @@ export default {
       return fail(400, "missing or invalid x-upstream-url");
     }
     const host = url.hostname.replace(/\.$/, "");
-    const isIpLiteral = host.startsWith("[") || /^\d+\.\d+\.\d+\.\d+$/.test(host);
+    // Reject every textual-IP encoding glibc/getaddrinfo-style resolvers accept, not just
+    // plain dotted-decimal: a host made entirely of dot-separated decimal or 0x-hex labels
+    // ("127.0.0.1", "0x7f.0.0.1", "0x7f000001.", "2130706433") is a literal address in
+    // disguise, however many labels it has. A single label with no dot at all is already
+    // caught by the !host.includes(".") check below.
+    const isIpLiteral = host.startsWith("[") ||
+      host.split(".").every((label) => /^(0x[0-9a-f]+|[0-9]+)$/i.test(label));
     if (url.protocol !== "https:" || url.username || url.password || isIpLiteral ||
         host === "localhost" || !host.includes(".")) {
       return fail(400, "upstream must be a public https hostname");
