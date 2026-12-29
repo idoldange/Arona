@@ -6934,9 +6934,72 @@ def _trim_cache():
         if lru_key in _CRAWL_CACHE:
             del _CRAWL_CACHE[lru_key]
 
+async def _is_safe_crawl_url(url: str) -> tuple[bool, str]:
+  """Reject anything web_fetch/web_search/crawl could use to read local files or reach the
+  bot's own LAN instead of the public internet.
+
+  Playwright runs this on the HOST machine (not inside the docker sandbox), so a bare
+  `page.goto()` on an unchecked URL would let any user who can chat with Arona ask her to
+  open `file:///C:/arona/.env` (local file read) or `http://192.168.1.97:<port>/...`
+  (SSRF into the LAN) and have the rendered/raw content handed straight back to them.
+  """
+  import socket
+  import ipaddress
+  import urllib.parse as _urlparse
+
+  try:
+    parsed = _urlparse.urlsplit(url)
+  except Exception:
+    return False, "Crawl Error: could not parse URL."
+
+  if parsed.scheme not in ("http", "https"):
+    return False, "Crawl Error: only http/https URLs can be fetched."
+
+  host = (parsed.hostname or "").rstrip(".")
+  if not host or host == "localhost":
+    return False, "Crawl Error: refusing to fetch a local/empty host."
+
+  # Literal IP (any base glibc-style parsers accept: decimal dotted, bare int, 0x-hex
+  # labels) — reject outright if it's not a public address.
+  def _label_is_ip_literal(h: str) -> bool:
+    return all(re.fullmatch(r"0x[0-9a-f]+|[0-9]+", lbl, re.IGNORECASE) for lbl in h.split("."))
+
+  try:
+    literal_ip = ipaddress.ip_address(host)
+  except ValueError:
+    literal_ip = None
+
+  if literal_ip is None and _label_is_ip_literal(host):
+    return False, "Crawl Error: refusing to fetch an IP-literal host."
+
+  if literal_ip is not None:
+    if not literal_ip.is_global:
+      return False, "Crawl Error: refusing to fetch a private/local IP address."
+    return True, ""
+
+  # Hostname: resolve it ourselves and check every address is public. This is a
+  # best-effort check (TOCTOU against DNS rebinding is a known residual risk for any
+  # fetcher that doesn't pin the resolved IP all the way through the connection), but it
+  # stops the overwhelming majority of real-world SSRF attempts against this bot's LAN.
+  try:
+    loop = asyncio.get_running_loop()
+    infos = await loop.run_in_executor(None, lambda: socket.getaddrinfo(host, None))
+  except Exception as e:
+    return False, f"Crawl Error: could not resolve host ({e})."
+
+  addrs = {info[4][0] for info in infos}
+  if not addrs or any(not ipaddress.ip_address(a.split('%')[0]).is_global for a in addrs):
+    return False, "Crawl Error: refusing to fetch a host that resolves to a private/local address."
+
+  return True, ""
+
 async def _single_crawl_page_text(url: str, max_chars: int = 10000, timeout_sec: int = 5, _retry: bool = True) -> str:
   if "hangdongwibu.io" in url:
     return "Crawl Error: 451 Legal Reason | Access Denied. You've reached the end of the line. The Sanctuary's library remains hidden from ghost crawlers. `ﾀﾞﾝﾃ` is watching. Connection severed. There is some information about this site in your RAG memory if you need it."  
+  _safe, _safe_err = await _is_safe_crawl_url(url)
+  if not _safe:
+    console.log(f"[CRAWL BLOCKED] {url}: {_safe_err}", "WARN")
+    return _safe_err
   cache_key = (url, max_chars) 
   async with _CRAWL_CACHE_LOCK:
     if cache_key in _CRAWL_CACHE:
