@@ -9999,7 +9999,7 @@ async def on_message(message):
       await send_with_retry(message.channel, "Invalid time control. Use `minutes+increment`, e.g. `3+2` or `10+0` (base 0.25-180 min, increment 0-60 s).")
       return
     await chess_warmup()
-    success, msg = chess_manager.start_engine_game(message.channel.id, int(elo_arg) if elo_arg else None, user_color=color_arg, time_control=time_control)
+    success, msg = chess_manager.start_engine_game(message.channel.id, int(elo_arg) if elo_arg else None, user_color=color_arg, time_control=time_control, player_id=message.author.id)
     if success:
       engine_started_lines = [msg]
       if chess_manager.get_user_color(message.channel.id) == "black":
@@ -10039,7 +10039,7 @@ async def on_message(message):
     else:
       time_control = "keep"
     await chess_warmup()
-    success, msg = chess_manager.restart_engine_game(message.channel.id, int(elo_arg) if elo_arg else None, user_color=color_arg, time_control=time_control)
+    success, msg = chess_manager.restart_engine_game(message.channel.id, int(elo_arg) if elo_arg else None, user_color=color_arg, time_control=time_control, player_id=message.author.id)
     if success:
       engine_started_lines = [msg]
       if chess_manager.get_user_color(message.channel.id) == "black":

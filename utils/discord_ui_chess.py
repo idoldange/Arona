@@ -336,7 +336,7 @@ class ChessNewGameButton(discord.ui.Button):
         else:
             user_color = chess_manager.get_user_color(channel_id)
             await chess_warmup()
-            success, msg = chess_manager.start_engine_game(channel_id, user_color=user_color, time_control=chess_manager.get_time_control(channel_id))
+            success, msg = chess_manager.start_engine_game(channel_id, user_color=user_color, time_control=chess_manager.get_time_control(channel_id), player_id=interaction.user.id)
             reply_lines.append(msg)
             if success and user_color == "black":
                 # Arona is White, so Arona opens before the board shows.

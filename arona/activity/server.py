@@ -884,7 +884,19 @@ async def _discord_user_info(uid: int, guild_id: int | None) -> tuple[str, str |
     return name, avatar
 
 
-def _chess_role(channel_id: int, uid: int) -> str:
+def _chess_engine_player(channel_id: int, sess=None) -> int | None:
+    """The one user locked to the human seat in a PvE game (session owner as fallback)."""
+    from games.chess import chess_manager
+    pid = chess_manager.get_engine_player(channel_id)
+    if pid is None and sess is not None:
+        pid = getattr(sess, "owner_id", None)
+    try:
+        return int(pid) if pid is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _chess_role(channel_id: int, uid: int, sess=None) -> str:
     """'white' / 'black' player seat in PvP, or 'player' (engine-side human) / 'spectator'."""
     from games.chess import chess_manager
     if chess_manager.is_pvp_game(channel_id):
@@ -894,17 +906,20 @@ def _chess_role(channel_id: int, uid: int) -> str:
         if uid == black_id:
             return "black"
         return "spectator"
-    return "player"
+    locked = _chess_engine_player(channel_id, sess)
+    if locked is None or int(uid) == locked:
+        return "player"
+    return "spectator"
 
 
 class ChessAccessError(Exception):
     """Raised as a 403'd reply when a spectator tries to change game state."""
 
 
-def _ensure_player(channel_id: int, uid: int) -> str:
-    role = _chess_role(channel_id, uid)
+def _ensure_player(channel_id: int, uid: int, sess=None) -> str:
+    role = _chess_role(channel_id, uid, sess)
     if role == "spectator":
-        raise ChessAccessError("You are only watching this game — spectators cannot interact.")
+        raise ChessAccessError("You are only watching this game - spectators cannot interact.")
     return role
 
 
@@ -923,7 +938,7 @@ def _ensure_view_turn(channel_id: int, uid: int) -> None:
         raise ChessAccessError("Arona is moving right now.")
 
 
-async def _chess_state(channel_id: int, uid: int, guild_id: int | None) -> dict:
+async def _chess_state(channel_id: int, uid: int, guild_id: int | None, sess=None) -> dict:
     """Full board snapshot for one viewer: seats, perspective, move list, legality."""
     from games.chess import chess_manager
     if not (chess_manager.is_engine_game(channel_id) or chess_manager.is_pvp_game(channel_id)):
@@ -935,6 +950,9 @@ async def _chess_state(channel_id: int, uid: int, guild_id: int | None) -> dict:
     elo = None if is_pvp else chess_manager.get_engine_elo(channel_id)
     white_bot = not is_pvp and user_color == "black"
     black_bot = not is_pvp and user_color == "white"
+    role = _chess_role(channel_id, uid, sess)
+    locked = _chess_engine_player(channel_id, sess) if not is_pvp else None
+    human_uid = locked if locked is not None else uid
 
     async def profile(seat_uid: int, is_bot: bool):
         if is_bot:
@@ -942,8 +960,8 @@ async def _chess_state(channel_id: int, uid: int, guild_id: int | None) -> dict:
         name, avatar = await _discord_user_info(seat_uid, guild_id)
         return {"name": name, "is_bot": False, "avatar_url": avatar}
 
-    white_seated = white_id if is_pvp else (0 if white_bot else uid)
-    black_seated = black_id if is_pvp else (0 if black_bot else uid)
+    white_seated = white_id if is_pvp else (0 if white_bot else human_uid)
+    black_seated = black_id if is_pvp else (0 if black_bot else human_uid)
     white = await profile(white_seated or 0, white_bot)
     black = await profile(black_seated or 0, black_bot)
     over = chess_manager.is_game_over(channel_id)
@@ -973,19 +991,19 @@ async def _chess_state(channel_id: int, uid: int, guild_id: int | None) -> dict:
         "last_move": last_move.uci() if last_move else None,
         "last_capture": last_capture,
         "legal_moves": sorted(m.uci() for m in board.legal_moves) if not over else [],
-        "you": {"id": str(uid), "role": _chess_role(channel_id, uid)},
+        "you": {"id": str(uid), "role": role},
         "white": white,
         "black": black,
         "clock": chess_manager.get_clock_state(channel_id),
-        "chat": _chess_chat(channel_id, uid, guild_id),
+        "chat": _chess_chat(channel_id, uid, guild_id, sess),
     }
 
 
-def _chess_chat(channel_id: int, uid: int, guild_id: int | None) -> list:
+def _chess_chat(channel_id: int, uid: int, guild_id: int | None, sess=None) -> list:
     """Arona's in-game lines. A failure here must never break the board."""
     try:
         from games import chess_talk
-        return chess_talk.sync(channel_id, uid, guild_id, generate=_chess_role(channel_id, uid) != "spectator")
+        return chess_talk.sync(channel_id, uid, guild_id, generate=_chess_role(channel_id, uid, sess) != "spectator")
     except Exception as e:
         console.log(f"Chess chat failed: {e}", "WARN")
         return []
@@ -1014,7 +1032,7 @@ _chess_flag_announced: set = set()      # (channel_id, plies) whose time-out was
 async def h_chess_state(request):
     s, uid = request["session"], request["user_id"]
     channel_id = _chess_board_channel(s)
-    state = await _chess_state(channel_id, uid, s.guild_id)
+    state = await _chess_state(channel_id, uid, s.guild_id, s)
     clock = state.get("clock")
     if clock and clock.get("flagged"):
         # A flag can fall while nobody moves, so the Discord board only learns about it here.
@@ -1040,7 +1058,7 @@ async def h_chess_move(request):
     if not from_sq or not to_sq:
         return _deny(400, "missing from/to squares")
     try:
-        _ensure_player(channel_id, uid)
+        _ensure_player(channel_id, uid, s)
         _ensure_view_turn(channel_id, uid)
     except ChessAccessError as e:
         return _deny(403, str(e))
@@ -1057,7 +1075,7 @@ async def h_chess_move(request):
         next_id = chess_manager.get_pvp_turn_user_id(channel_id)
         lines.append(f"It's <@{next_id}>'s turn.")
     await refresh_channel_board(channel_id, "\n".join(lines))
-    return web.json_response(await _chess_state(channel_id, uid, s.guild_id))
+    return web.json_response(await _chess_state(channel_id, uid, s.guild_id, s))
 
 
 async def h_chess_resign(request):
@@ -1065,7 +1083,7 @@ async def h_chess_resign(request):
     channel_id = _chess_board_channel(s)
     _, chess_manager, refresh_channel_board = _chess_deps()
     try:
-        role = _ensure_player(channel_id, uid)
+        role = _ensure_player(channel_id, uid, s)
     except ChessAccessError as e:
         return _deny(403, str(e))
     resigning_side = role if role in ("white", "black") else None
@@ -1073,7 +1091,7 @@ async def h_chess_resign(request):
     if not success:
         return _deny(400, msg)
     await refresh_channel_board(channel_id, f"<@{uid}> resigned.")
-    return web.json_response(await _chess_state(channel_id, uid, s.guild_id))
+    return web.json_response(await _chess_state(channel_id, uid, s.guild_id, s))
 
 
 async def h_chess_elo(request):
@@ -1081,7 +1099,7 @@ async def h_chess_elo(request):
     channel_id = _chess_board_channel(s)
     _, chess_manager, _refresh = _chess_deps()
     try:
-        _ensure_player(channel_id, uid)
+        _ensure_player(channel_id, uid, s)
     except ChessAccessError as e:
         return _deny(403, str(e))
     try:
@@ -1091,7 +1109,7 @@ async def h_chess_elo(request):
         return _deny(400, "Invalid Elo")
     if chess_manager.set_engine_elo(channel_id, elo_val) is None:
         return _deny(400, "No engine game in this channel")
-    return web.json_response(await _chess_state(channel_id, uid, s.guild_id))
+    return web.json_response(await _chess_state(channel_id, uid, s.guild_id, s))
 
 
 async def h_chess_newgame(request):
@@ -1099,7 +1117,7 @@ async def h_chess_newgame(request):
     channel_id = _chess_board_channel(s)
     _, chess_manager, refresh_channel_board = _chess_deps()
     try:
-        _ensure_player(channel_id, uid)
+        _ensure_player(channel_id, uid, s)
     except ChessAccessError as e:
         return _deny(403, str(e))
     # Activity co the gui {"elo": N} de doi suc manh engine tu thanh truot; bo trong -> giu elo cu.
@@ -1114,7 +1132,7 @@ async def h_chess_newgame(request):
         white_id, black_id = chess_manager.get_pvp_players(channel_id)
         success, msg = chess_manager.start_pvp_game(channel_id, white_id, black_id, time_control=chess_manager.get_time_control(channel_id))
     else:
-        success, msg = chess_manager.restart_engine_game(channel_id, elo=elo_val)
+        success, msg = chess_manager.restart_engine_game(channel_id, elo=elo_val, player_id=uid)
     if not success:
         return _deny(400, msg)
     if not chess_manager.is_pvp_game(channel_id) and chess_manager.get_user_color(channel_id) == "black":
@@ -1122,7 +1140,7 @@ async def h_chess_newgame(request):
         eng_success, eng_msg, _ = await chess_manager.engine_play_move(channel_id)
         msg = f"{msg}\n{eng_msg if eng_success else f'Engine move failed: {eng_msg}'}"
     await refresh_channel_board(channel_id, msg)
-    return web.json_response(await _chess_state(channel_id, uid, s.guild_id))
+    return web.json_response(await _chess_state(channel_id, uid, s.guild_id, s))
 
 
 async def h_chess_undo(request):
@@ -1131,6 +1149,10 @@ async def h_chess_undo(request):
     chess_package, chess_manager, refresh_channel_board = _chess_deps()
     if not chess_manager.is_engine_game(channel_id):
         return _deny(403, "Take-backs are only available in games against Arona.")
+    try:
+        _ensure_player(channel_id, uid, s)
+    except ChessAccessError as e:
+        return _deny(403, str(e))
     if chess_manager.get_time_control(channel_id):
         return _deny(403, "Take-backs are disabled in timed games.")
     if chess_manager.is_game_over(channel_id):
@@ -1147,7 +1169,7 @@ async def h_chess_undo(request):
     chess_manager.save_games()
     chess_manager._last_user_move_time.pop(channel_id, None)
     await refresh_channel_board(channel_id, f"<@{uid}> took back their last move.")
-    return web.json_response(await _chess_state(channel_id, uid, s.guild_id))
+    return web.json_response(await _chess_state(channel_id, uid, s.guild_id, s))
 
 
 async def h_chess_hint(request):
@@ -1159,6 +1181,7 @@ async def h_chess_hint(request):
     if chess_manager.is_game_over(channel_id):
         return _deny(400, "The game is over.")
     try:
+        _ensure_player(channel_id, uid, s)
         _ensure_view_turn(channel_id, uid)
     except ChessAccessError as e:
         return _deny(403, str(e))

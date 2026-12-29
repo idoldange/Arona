@@ -1668,10 +1668,184 @@ async function apiMove(fromIdx, toIdx, promotion) {
     }
 }
 
+// ── Mittens resign popup ("Just Arona.") ──
+// After the player confirms Resign in Mittens mode, sometimes a DDLC-style
+// notification card appears first. Only OK (or clicking outside the card) closes
+// it, and only then the resign request is sent. Values match the DDLC
+// notification look (ddlc_plus scale).
+const MITTENS_POPUP_CHANCE = 0.2
+const MITTENS_POPUP = {
+    text: "Just Arona.",
+    ok: "OK",
+    backdrop: "rgba(255,255,255,0.6)",
+    fill: "#ffe6f4",
+    border: "#ffbde1",
+    borderWidth: 4.5,
+    textColor: "#000000",
+    textFont: '36px Aller, "Segoe UI", sans-serif',
+    textLineSpacing: 1.2,
+    okColor: "#ffffff",
+    okStroke: "#bb5599",
+    okStrokeWidth: 12,
+    okFont: '36px Riffic, "Arial Rounded MT Bold", sans-serif',
+    okLineSpacing: 1,
+    okLetterSpacing: 1,
+    padding: 60,
+    spacing: 45,
+}
+let mittensPopupMetrics = null
+
+function mittensPopupLineHeight(font) {
+    // Measure a line box with a hidden div (canvas has no line metrics), like
+    // the generator does; font shorthand resets line-height, as in the preview.
+    const div = document.createElement("div")
+    div.style.cssText = "position:absolute;top:0;left:0;visibility:hidden;white-space:nowrap;line-height:1;font:" + font
+    div.textContent = "Ag"
+    document.body.appendChild(div)
+    const h = div.offsetHeight
+    div.remove()
+    return h
+}
+
+function mittensPopupMeasure() {
+    if (mittensPopupMetrics) return mittensPopupMetrics
+    const cv = $("mittens-popup-canvas")
+    if (!cv || !cv.getContext) return null
+    const ctx = cv.getContext("2d")
+    const P = MITTENS_POPUP
+    ctx.save()
+    ctx.font = P.textFont
+    const textW = ctx.measureText(P.text).width
+    ctx.font = P.okFont
+    const okChars = Array.from(P.ok)
+    const okCharW = okChars.map((ch) => ctx.measureText(ch).width)
+    ctx.restore()
+    const okW = okCharW.reduce((a, b) => a + b, 0) + P.okLetterSpacing * Math.max(0, okChars.length - 1)
+    const textH = mittensPopupLineHeight(P.textFont) * P.textLineSpacing
+    const okH = mittensPopupLineHeight(P.okFont) * P.okLineSpacing
+    const w = Math.max(textW, okW) + P.padding * 2
+    const h = textH + P.padding * 2 + P.spacing + okH
+    mittensPopupMetrics = { textW, textH, okW, okH, okChars, okCharW, w, h }
+    return mittensPopupMetrics
+}
+
+function mittensPopupDraw() {
+    const cv = $("mittens-popup-canvas"), okBtn = $("mittens-popup-ok")
+    const m = mittensPopupMeasure()
+    if (!cv || !cv.getContext || !m) return null
+    const P = MITTENS_POPUP
+    const vw = window.innerWidth, vh = window.innerHeight
+    const dpr = window.devicePixelRatio || 1
+    const scale = Math.min(1, (vw - 24) / m.w, (vh - 24) / m.h)
+    const cw = Math.max(1, Math.round(vw * dpr)), ch = Math.max(1, Math.round(vh * dpr))
+    if (cv.width !== cw) cv.width = cw
+    if (cv.height !== ch) cv.height = ch
+    const ctx = cv.getContext("2d")
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, vw, vh)
+    ctx.fillStyle = P.backdrop
+    ctx.fillRect(0, 0, vw, vh)
+
+    const x0 = Math.round((vw - m.w * scale) / 2)
+    const y0 = Math.round((vh - m.h * scale) / 2)
+    ctx.save()
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x0, dpr * y0)
+    // card
+    ctx.fillStyle = P.fill
+    ctx.fillRect(0, 0, m.w, m.h)
+    ctx.strokeStyle = P.border
+    ctx.lineWidth = P.borderWidth
+    ctx.strokeRect(P.borderWidth / 2, P.borderWidth / 2, m.w - P.borderWidth, m.h - P.borderWidth)
+    // message (Aller, black)
+    ctx.textBaseline = "alphabetic"
+    ctx.textAlign = "center"
+    ctx.fillStyle = P.textColor
+    ctx.font = P.textFont
+    ctx.fillText(P.text, m.w / 2, P.padding * 1.5)
+    // OK (Riffic, white with pink outline): stroke every char first, then fill
+    ctx.font = P.okFont
+    ctx.textAlign = "left"
+    ctx.lineJoin = "round"
+    ctx.strokeStyle = P.okStroke
+    ctx.lineWidth = P.okStrokeWidth
+    const okY = m.h - P.padding
+    const okXs = []
+    let ox = (m.w - m.okW) / 2
+    for (let i = 0; i < m.okChars.length; i++) {
+        okXs.push(ox)
+        ox += m.okCharW[i] + P.okLetterSpacing
+    }
+    for (let i = 0; i < m.okChars.length; i++) ctx.strokeText(m.okChars[i], okXs[i], okY)
+    ctx.fillStyle = P.okColor
+    for (let i = 0; i < m.okChars.length; i++) ctx.fillText(m.okChars[i], okXs[i], okY)
+    ctx.restore()
+
+    if (okBtn) {
+        // invisible real button over the OK glyphs (focus + a11y), positioned in CSS px
+        const pad = 18
+        okBtn.style.left = `${x0 + ((m.w - m.okW) / 2 - pad) * scale}px`
+        okBtn.style.top = `${y0 + (okY - 46) * scale}px`
+        okBtn.style.width = `${(m.okW + pad * 2) * scale}px`
+        okBtn.style.height = `${64 * scale}px`
+    }
+    return { x: x0, y: y0, w: m.w * scale, h: m.h * scale }
+}
+
+function showMittensResignPopup() {
+    const popup = $("mittens-popup")
+    if (!popup) return Promise.resolve()
+    const okBtn = $("mittens-popup-ok")
+    return new Promise((resolve) => {
+        let done = false
+        let card = null
+        const onResize = () => { card = mittensPopupDraw() }
+        const onOkClick = (ev) => { ev.stopPropagation(); finish() }
+        const onPopupClick = (ev) => {
+            if (!card) return
+            const inside = ev.clientX >= card.x && ev.clientX <= card.x + card.w && ev.clientY >= card.y && ev.clientY <= card.y + card.h
+            if (!inside) finish()        // click outside the card counts as OK
+        }
+        const onKey = (ev) => {
+            if (ev.key === "Enter" || ev.key === " " || ev.key === "Escape") {
+                ev.preventDefault()
+                ev.stopPropagation()
+                finish()
+            }
+        }
+        const finish = () => {
+            if (done) return
+            done = true
+            popup.hidden = true
+            document.removeEventListener("keydown", onKey, true)
+            window.removeEventListener("resize", onResize)
+            popup.removeEventListener("click", onPopupClick)
+            if (okBtn) okBtn.removeEventListener("click", onOkClick)
+            resolve()
+        }
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
+        popup.hidden = false
+        card = mittensPopupDraw()
+        if (okBtn) okBtn.addEventListener("click", onOkClick)
+        popup.addEventListener("click", onPopupClick)
+        document.addEventListener("keydown", onKey, true)
+        window.addEventListener("resize", onResize)
+        if (okBtn) setTimeout(() => { if (!done) okBtn.focus({ preventScroll: true }) }, 0)
+    })
+}
+
 async function apiResign(btn) {
     if (!confirmOnce(btn, "Resign?")) return
     busy = true
     try {
+        const canPopup = state && state.you && state.you.role !== "spectator" && state.active && !state.over && isMittens()
+        if (canPopup && Math.random() < MITTENS_POPUP_CHANCE) {
+            if (document.fonts && document.fonts.load) {
+                try {
+                    await Promise.all([document.fonts.load('36px Aller', "Just Arona."), document.fonts.load('36px Riffic', "OK")])
+                } catch (ignored) { /* font load that bai: van ve bang font fallback */ }
+            }
+            await showMittensResignPopup()
+        }
         const before = state
         state = await apiPost("/api/chess/resign")
         render()
@@ -1820,30 +1994,22 @@ function startDrag(ev, sq, wasSelected) {
     drag = { sq, pieceEl, size }
     pieceEl.classList.add("dragging")
     let moved = false
-    let over = null
     const id = ev.pointerId
     const touch = ev.pointerType === "touch"
     const x0 = ev.clientX, y0 = ev.clientY
     // render() just replaced the element under the finger: move the pointer to #board (which stays), or phones drop the drag
     try { $("board").setPointerCapture(id) } catch (ignored) { /* pointer already gone */ }
-    const mark = (target) => {
-        if (over) over.classList.remove("drag-over")
-        over = target === null ? null : $("board").querySelector(`[data-sq="${target}"]`)
-        if (over) over.classList.add("drag-over")
-    }
     if (!touch) applyDrag(ev, sq, pieceEl, size, false)
     const move = (e) => {
         if (e.pointerId !== id) return
         if (!moved && Math.hypot(e.clientX - x0, e.clientY - y0) < (touch ? 8 : 3)) return      // a shaky tap is still a tap
         moved = true
         applyDrag(e, sq, pieceEl, size, touch)
-        mark(squareFromEvent(e))
     }
     const stop = () => {
         window.removeEventListener("pointermove", move)
         window.removeEventListener("pointerup", drop)
         window.removeEventListener("pointercancel", cancel)
-        mark(null)
         pieceEl.classList.remove("dragging")
         pieceEl.removeAttribute("style")
         const art = parseFen(state.fen)[sq]

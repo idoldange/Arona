@@ -353,6 +353,27 @@ class DiscordChessManager:
         self.save_engine_sessions()
         return session["elo"]
 
+    def get_engine_player(self, channel_id) -> Optional[int]:
+        """Discord user id locked to the human seat in this channel's engine game, if known."""
+        session = self.engine_sessions.get(channel_id)
+        pid = session.get("player_id") if session else None
+        try:
+            return int(pid) if pid is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def set_engine_player(self, channel_id, user_id) -> Optional[int]:
+        """Lock the engine game's human seat to user_id (None clears the lock)."""
+        session = self.engine_sessions.get(channel_id)
+        if session is None:
+            return None
+        if user_id is None:
+            session.pop("player_id", None)
+        else:
+            session["player_id"] = int(user_id)
+        self.save_engine_sessions()
+        return session.get("player_id")
+
     def get_user_color(self, channel_id) -> str:
         """Side the human plays in this channel's engine game ('white' or 'black')."""
         session = self.engine_sessions.get(channel_id)
@@ -629,7 +650,8 @@ class DiscordChessManager:
         """Mittens mode: engine game listed at 1 elo (plays at full strength)."""
         return self.is_engine_game(channel_id) and self.get_engine_elo(channel_id) == MITTENS_ELO
 
-    def start_engine_game(self, channel_id, elo=None, user_color: str = "white", time_control=None) -> Tuple[bool, str]:
+    def start_engine_game(self, channel_id, elo=None, user_color: str = "white", time_control=None,
+                          player_id=None) -> Tuple[bool, str]:
         """Start a fresh local-engine game in this channel. Player can be White or Black."""
         if not self.has_engine():
             return False, (
@@ -646,6 +668,8 @@ class DiscordChessManager:
         self.games[channel_id] = chess.Board()
         self.resigned[channel_id] = False
         session = {"elo": final_elo, "user_color": user_color}
+        if player_id is not None:
+            session["player_id"] = int(player_id)
         if time_control:
             session["tc"] = [time_control[0], time_control[1]]
         self.engine_sessions[channel_id] = session
@@ -669,7 +693,8 @@ class DiscordChessManager:
         self._clear_clock(channel_id)
         return True, "Game stopped. The board position is still saved."
 
-    def restart_engine_game(self, channel_id, elo=None, user_color: str = None, time_control="keep") -> Tuple[bool, str]:
+    def restart_engine_game(self, channel_id, elo=None, user_color: str = None, time_control="keep",
+                            player_id=None) -> Tuple[bool, str]:
         """Reset the board and (re)start engine mode, keeping the previous elo/color unless a new one is given."""
         if not self.has_engine():
             return False, (
@@ -680,7 +705,9 @@ class DiscordChessManager:
         if channel_id in self.pvp_sessions:
             del self.pvp_sessions[channel_id]
             self.save_pvp_sessions()
-        previous_elo = self.engine_sessions.get(channel_id, {}).get("elo", CHESS_ENGINE_DEFAULT_ELO)
+        previous_session = self.engine_sessions.get(channel_id, {})
+        previous_elo = previous_session.get("elo", CHESS_ENGINE_DEFAULT_ELO)
+        previous_player = previous_session.get("player_id")
         previous_color = self.get_user_color(channel_id)
         if user_color is not None and str(user_color).lower().startswith("b"):
             previous_color = "black"
@@ -692,6 +719,9 @@ class DiscordChessManager:
         # "keep" = reuse the previous game's time control, None = untimed, tuple = new one.
         tc = self.get_time_control(channel_id) if time_control == "keep" else time_control
         session = {"elo": final_elo, "user_color": previous_color}
+        final_player = player_id if player_id is not None else previous_player
+        if final_player is not None:
+            session["player_id"] = int(final_player)
         if tc:
             session["tc"] = [tc[0], tc[1]]
         self.engine_sessions[channel_id] = session

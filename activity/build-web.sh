@@ -59,6 +59,8 @@ cp board/index.html web/board.html
 cp board/index.html web/index.html
 # Mittens easter egg (cat ears / whiskers overlay for elo 1)
 cp board/mittens-ears.png board/mittens-whisk.png board/explosion-deltarune.gif web/
+# Mittens resign popup fonts (DDLC notification: Aller + Riffic)
+[ -d board/ddlc ] && mkdir -p web/ddlc && cp -r board/ddlc/. web/ddlc/
 
 # Editable cinematic overlay pages (start / victory / defeat) with separate assets
 if [ -d overlay ]; then mkdir -p web/overlay && cp -r overlay/. web/overlay/; fi
