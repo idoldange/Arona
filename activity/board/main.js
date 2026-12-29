@@ -391,7 +391,9 @@ function maybeJingle(prev) {
 function closeBgmList() { const list = $("bgm-list"); if (list) { list.hidden = true } }
 
 // ── thanh trượt Elo cho PvE: keo thay do manh cua Arona, gui len server luc nhan New game ──
-const ELO_MIN = 400, ELO_MAX = 3600, ELO_FULL_ABOVE = 3190, ELO_MITTENS = 1
+const ELO_MIN = 400, ELO_MAX = 3200, ELO_FULL_ABOVE = 3190, ELO_FULL_SHOWN = 3800, ELO_MITTENS = 1
+// full power hien thi Elo uoc luong that, khong phai vi tri slider
+const eloDisplay = (val) => val > ELO_FULL_ABOVE ? ELO_FULL_SHOWN : val
 let eloShown = null          // gia tri slider hien tai (null = chua keo lay, theo state.elo)
 let lastServerElo = null     // elo server bao lan gan nhat -> dong bo lai UI khi doi tu Discord
 
@@ -402,7 +404,7 @@ function eloSaved() {
 }
 
 function eloSubText(val) {
-    return val === ELO_MITTENS ? "Estimated ~1 Elo 🐱" : `Estimated ~${val} Elo`
+    return val === ELO_MITTENS ? "Estimated ~1 Elo 🐱" : `Estimated ~${eloDisplay(val)} Elo`
 }
 
 // Keo thanh truot -> dong "Estimated ~N Elo" o thanh ten cua Arona doi theo ngay (khong cho toi lan render sau).
@@ -445,11 +447,11 @@ function showElo(val) {
         label.textContent = "⚡ Arona"
         if (suffix) suffix.textContent = "elo 🐱"
     } else {
-        label.textContent = val > ELO_FULL_ABOVE ? "🔥 FULL POWER" : "⚡ Arona"
+        label.textContent = val > ELO_FULL_ABOVE ? "🔥 FULL POWER ~" : "⚡ Arona"
         if (suffix) suffix.textContent = "elo"
     }
     const box = $("elo-num")
-    if (document.activeElement !== box) box.value = String(val)      // never overwrite what is being typed
+    if (document.activeElement !== box) box.value = String(eloDisplay(val))      // never overwrite what is being typed
 }
 
 ;(function initElo() {
@@ -484,7 +486,7 @@ function showElo(val) {
             clearTimeout(eloTimer)
             apiPostRaw("/api/chess/elo", { elo: val }).catch(() => {})
         }
-        box.value = String(eloShown != null ? eloShown : slider.value)
+        box.value = String(eloDisplay(eloShown != null ? eloShown : Number(slider.value)))
     })
     slider.addEventListener("input", (ev) => {
         // Chi phat am 1 lan luc nhan chuot xuong (listener pointerdown toan cuc), keo thanh truot thi im lang.

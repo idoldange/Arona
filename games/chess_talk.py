@@ -15,7 +15,7 @@ import chess
 from affection import affection, relation, special
 from config import TTS_REFS
 from console import console
-from games.chess import chess_manager
+from games.chess import chess_manager, shown_elo
 from utils.channel_memory import build_prompt_block as build_channel_memory_block
 from utils.guild_memory import build_prompt_block as build_guild_memory_block
 from utils.impression import build_impression_block
@@ -329,7 +329,7 @@ async def _build_prompt(game, channel_id, user_id, guild_id, events, board) -> s
         feelings,
         "<recent_chat>\n" + "\n".join(reversed(recent)) + "\n</recent_chat>" if recent else "",
         f"<game>\nArona plays {'White' if arona == chess.WHITE else 'Black'} at about "
-        f"{chess_manager.get_engine_elo(channel_id)} ELO, Sensei plays the other side.\n"
+        f"{shown_elo(chess_manager.get_engine_elo(channel_id))} ELO, Sensei plays the other side.\n"
         f"Moves: {history}\nFEN: {board.fen()}\nMaterial (Arona minus Sensei): {material:+d}\n</game>",
         "<already_said>\n" + "\n".join(f"(after ply {l['ply']}) {l['text']}" for l in game.lines[-20:] if l["text"])
         + "\n</already_said>" if any(l["text"] for l in game.lines) else "",

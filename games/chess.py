@@ -18,8 +18,8 @@ from config import (
     CHESS_ENGINE_DEFAULT_ELO,
     CHESS_ENGINE_MIN_ELO,
     CHESS_ENGINE_MAX_ELO,
-    CHESS_FULL_POWER_MIN_TIME,
-    CHESS_FULL_POWER_MAX_TIME,
+    CHESS_FULL_POWER_TIME,
+    CHESS_FULL_POWER_SHOWN_ELO,
     CHESS_FULL_POWER_THREADS,
     CHESS_FULL_POWER_HASH_MB,
     CHESS_ENGINE_MOVE_TIME,
@@ -28,6 +28,11 @@ from config import (
 
 FULL_POWER_ABOVE = 3190  # Stockfish's highest UCI_Elo
 MITTENS_ELO = 1  # easter egg: listed as 1 elo, actually plays at full power
+
+
+def shown_elo(elo):
+    """The number to display: every full-power setting is shown as the estimated real strength."""
+    return CHESS_FULL_POWER_SHOWN_ELO if elo and elo > FULL_POWER_ABOVE else elo
 
 class DiscordChessManager:
     def __init__(self):
@@ -647,7 +652,7 @@ class DiscordChessManager:
         self._init_clock(channel_id)
         self.save_games()
         self.save_engine_sessions()
-        elo_text = ("⚡ Arona 1 elo 🐱" if final_elo == MITTENS_ELO else f"~**{final_elo} ELO**")
+        elo_text = ("⚡ Arona 1 elo 🐱" if final_elo == MITTENS_ELO else f"~**{shown_elo(final_elo)} ELO**")
         return True, (
             f"Game started! You're **{'White' if user_color == 'white' else 'Black'}**, "
             f"Arona is **{engine_color}** — {elo_text}.\n"
@@ -693,7 +698,7 @@ class DiscordChessManager:
         self._init_clock(channel_id)
         self.save_games()
         self.save_engine_sessions()
-        elo_text = ("⚡ Arona 1 elo 🐱" if final_elo == MITTENS_ELO else f"~**{final_elo} ELO**")
+        elo_text = ("⚡ Arona 1 elo 🐱" if final_elo == MITTENS_ELO else f"~**{shown_elo(final_elo)} ELO**")
         return True, (
             f"Chess game restarted! You're **{'White' if previous_color == 'white' else 'Black'}**, "
             f"Arona is **{'Black' if previous_color == 'white' else 'White'}** — {elo_text}."
@@ -815,12 +820,8 @@ class DiscordChessManager:
             await engine.configure(options)
 
     def _full_power_time(self, elo: int) -> float:
-        """Seconds per move at full power, scaled between the two config values."""
-        if elo == MITTENS_ELO:
-            elo = CHESS_ENGINE_MAX_ELO      # same think time as the top of the slider
-        span = max(1, CHESS_ENGINE_MAX_ELO - FULL_POWER_ABOVE)
-        k = min(1.0, max(0, elo - FULL_POWER_ABOVE) / span)
-        return CHESS_FULL_POWER_MIN_TIME + (CHESS_FULL_POWER_MAX_TIME - CHESS_FULL_POWER_MIN_TIME) * k
+        """Time cap in seconds per move at full power."""
+        return CHESS_FULL_POWER_TIME
 
     def _dynamic_think_time(self, board) -> float:
         """
@@ -1396,7 +1397,7 @@ class DiscordChessManager:
                 players = f"PvP: White <@{snap['white']}>, Black <@{snap['black']}>"
             else:
                 arona = "Black" if snap["user_color"] == "white" else "White"
-                elo = f" (~{snap['elo']} ELO)" if snap["elo"] else ""
+                elo = f" (~{shown_elo(snap['elo'])} ELO)" if snap["elo"] else ""
                 players = f"Sensei played {snap['user_color'].title()}, Arona played {arona}{elo}"
             return f"{players}\nMoves: {snap['pgn'] or '(none yet)'}"
 

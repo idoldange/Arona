@@ -10187,8 +10187,8 @@ async def on_message(message):
     await send_with_retry(
       message.channel,
       "Usage:\n"
-      "`!arona chess start [elo|mittens] [white|black] [min+sec]` — start a game vs the engine (default White, e.g. `3+2` for a 3 min + 2 s blitz clock; `mittens` or `1` = Mittens mode, 1 elo that plays at full power)\n"
-      "`!arona chess restart [elo|mittens] [white|black] [min+sec|untimed]` — reset the board, keep or replace elo/color/clock\n"
+      "`!arona chess start [elo] [white|black] [min+sec]` — start a game vs the engine (default White, e.g. `3+2` for a 3 min + 2 s blitz clock; elo 400–3200, 3200 = full power ≈ 3800)\n"
+      "`!arona chess restart [elo] [white|black] [min+sec|untimed]` — reset the board, keep or replace elo/color/clock\n"
       "`!arona chess challenge @user [white|black] [min+sec]` — challenge another member to PvP (you pick your side, optional clock)\n"
       "`!arona chess board` — show the interactive click-to-move board for the current game\n"
       "`!arona chess review` — see the mistakes in your last finished game\n"
