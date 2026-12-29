@@ -11,7 +11,7 @@ INFLIGHT_DELAY   = 10.0                      # seconds to consider a follow-up m
 
 # Channel that gets the bot's start / online / offline notices (0 = disabled).
 # If it is an announcement (news) channel the notice is also published (crossposted).
-STATUS_CHANNEL_ID = 1569599450333061150
+STATUS_CHANNEL_ID = 1587524800728014889
 STATUS_PUBLISH = True
 
 
