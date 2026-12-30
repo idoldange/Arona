@@ -365,3 +365,6 @@ id_rsa*
 *.class
 
 fluidsynth/
+
+# DDLC sounds: each host supplies their own (activity/board/ddlc/README.md)
+activity/board/ddlc/*.ogg

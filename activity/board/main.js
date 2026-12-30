@@ -39,11 +39,17 @@ const BUILD = "chess-clock-5"
 // ── âm lượng di chuyển (SE_Chess cua Blue Archive wiki) ──
 // 01 tram (di buon), 02 trung (an quan), 03 cao (chieu het / tran ket thuc), ui-select (bam nut / grab quan).
 // -v2 & ui-select: da cat am im o dau de "dat quan la nghe ngay".
-const SFX_URL = { move: "/sfx/chess-01-v2.mp3", capture: "/sfx/chess-02-v2.mp3", mate: "/sfx/chess-03-v2.mp3", ui: "/sfx/ui-select.mp3" }
+const SFX_URL = { move: "/sfx/chess-01-v2.mp3", capture: "/sfx/chess-02-v2.mp3", mate: "/sfx/chess-03-v2.mp3", ui: "/sfx/ui-select.mp3",
+    // Optional DDLC sounds for the Mittens popup. Not in the repo: see activity/board/ddlc/README.md
+    notify: "/ddlc/hover.ogg", ddlcClick: "/ddlc/select.ogg" }
 const sfxEls = {}
+let ddlcPopupOpen = false        // the popup plays its own click, so ui-select stays quiet meanwhile
+function sfxEl(kind) {
+    return sfxEls[kind] || (sfxEls[kind] = new Audio(SFX_URL[kind]))
+}
 function sfx(kind) {
     try {
-        const el = sfxEls[kind] || (sfxEls[kind] = new Audio(SFX_URL[kind]))
+        const el = sfxEl(kind)
         el.volume = level("sfx")
         el.currentTime = 0
         el.play().catch(() => {})      // autoplay bi chan thi im lang, khong vang loi
@@ -52,7 +58,7 @@ function sfx(kind) {
 
 // ui-select phat MOI LAN click/cham bat ky dau tren trang (khong can trung nut nao). Dung capture de van chay
 // khi phan tu ben trong goi stopPropagation (vd o co). Cac sfx("ui") le o tung nut da go bo de khong bi phat doi.
-document.addEventListener("pointerdown", () => sfx("ui"), true)
+document.addEventListener("pointerdown", () => { if (!ddlcPopupOpen) sfx("ui") }, true)
 
 // Nhan dup / triple-click khong boi den chu gan nhat (chi con keo chuot de chon chu o lich su nuoc di / ten); o nhap lieu giu nguyen.
 document.addEventListener("mousedown", (ev) => {
@@ -1841,6 +1847,8 @@ function showMittensResignPopup() {
             if (done) return
             done = true
             popup.hidden = true
+            ddlcPopupOpen = false
+            sfx(sfxEl("ddlcClick").error ? "ui" : "ddlcClick")      // file not installed -> normal click
             document.removeEventListener("keydown", onKey, true)
             window.removeEventListener("resize", onResize)
             popup.removeEventListener("click", onPopupClick)
@@ -1849,6 +1857,9 @@ function showMittensResignPopup() {
         }
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
         popup.hidden = false
+        ddlcPopupOpen = true
+        sfxEl("ddlcClick")        // start loading now so it is ready when the popup closes
+        sfx("notify")
         card = mittensPopupDraw()
         if (okBtn) okBtn.addEventListener("click", onOkClick)
         popup.addEventListener("click", onPopupClick)
