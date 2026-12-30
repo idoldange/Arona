@@ -156,6 +156,14 @@ class DiscordChessManager:
                     self.history = json.load(f)
         except Exception as e:
             console.log(f"Error loading chess history: {e}", "ERROR")
+        # Resignations live next to the positions: a FEN alone can't tell a resigned game is over.
+        self.resigned_file = os.path.join(os.path.dirname(self.games_file), "chess_resigned.json")
+        try:
+            if os.path.exists(self.resigned_file):
+                with open(self.resigned_file, 'r', encoding='utf-8') as f:
+                    self.resigned = {int(k): v for k, v in json.load(f).items()}
+        except Exception as e:
+            console.log(f"Error loading chess resignations: {e}", "ERROR")
         try:
             if os.path.exists(self.games_file):
                 with open(self.games_file, 'r') as f:
@@ -188,7 +196,7 @@ class DiscordChessManager:
     def _history_signature(self, channel_id, board, loading: bool = False):
         clock = {} if loading else (self.clocks.get(channel_id) or {})
         return (len(board.move_stack), board.peek().uci() if board.move_stack else None,
-                None if loading else (self.resigned.get(channel_id) or None), clock.get("flagged"))
+                self.resigned.get(channel_id) or None, clock.get("flagged"))
 
     def _snapshot(self, channel_id, board) -> dict:
         pvp = self.is_pvp_game(channel_id)
@@ -246,6 +254,9 @@ class DiscordChessManager:
             os.makedirs(os.path.dirname(self.games_file), exist_ok=True)
             with open(self.games_file, 'w') as f:
                 json.dump(data, f, indent=2)
+            with open(self.resigned_file + ".tmp", 'w', encoding='utf-8') as f:
+                json.dump({str(k): v for k, v in self.resigned.items() if v}, f)
+            os.replace(self.resigned_file + ".tmp", self.resigned_file)
         except Exception as e:
             print(f"Error saving games to file: {e}")
 

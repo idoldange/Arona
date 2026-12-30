@@ -3,7 +3,7 @@ const NAMES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "
 
 const CSS = `
 #review { position: fixed; inset: 0; z-index: 58; background: #262421; color: #e8e8e6; overflow-y: auto; touch-action: pan-y;
-  display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: 14px; padding: 44px 12px 16px; }
+  display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: 14px; padding: 16px 12px calc(72px + var(--rv-safe-bottom)); --rv-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--discord-safe-area-inset-bottom, 0px)); }
 #review[hidden] { display: none; }
 #review .rv-board { width: min(92vw, 78vh, 480px); aspect-ratio: 1; position: relative; align-self: start; }
 #review .rv-board svg { width: 100%; height: 100%; display: block; }
@@ -15,7 +15,7 @@ const CSS = `
 #review button:disabled { opacity: .4; cursor: default; }
 #review .rv-main { background: #779556; }
 #review .rv-graph { width: 100%; height: 80px; background: #3d3b38; border-radius: 6px; cursor: pointer; display: block; }
-#review .rv-close { position: fixed; top: 8px; left: 8px; flex: none; min-height: 32px; padding: 0 14px; z-index: 1; }
+#review .rv-close { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(10px + var(--rv-safe-bottom)); flex: none; min-width: 160px; min-height: 44px; padding: 0 20px; z-index: 1; background: #b33430; box-shadow: 0 4px 14px rgba(0,0,0,.55); }
 `
 
 export function createReview(apiGet) {
@@ -38,6 +38,7 @@ export function createReview(apiGet) {
         root.id = "review"
         root.hidden = true
         document.body.appendChild(root)
+        document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") close() })
         return root
     }
 
