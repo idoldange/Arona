@@ -24,7 +24,7 @@ let state = null            // latest /api/chess/state payload
 let sel = null              // selected square index (python-chess indexing)
 let hint = null             // {from, to} currently displayed hint
 let busy = false            // a mutating request is in flight
-let optimistic = null       // {from, to} square idx of OUR move while its POST is in flight -> piece snaps instantly
+let optimistic = null       // {from, to, promotion} square idx of OUR move while its POST is in flight -> piece snaps instantly
 let lastAnimatedUci = ""    // last move already slid on screen; skip re-animating the same one (server echo, self echo)
 let prevFen = null          // FEN before the latest state replace: used to detect captures by the moving side
 let blastHidden = null      // {sq, color, fen} king blasted off the board by a Mittens checkmate
@@ -859,6 +859,33 @@ function parseFen(fen) {
     return map
 }
 
+// Square of the pawn taken en passant by from->to, else null.
+function enPassantSquare(map, from, to) {
+    const piece = map[from]
+    if (!piece || piece.symbol.toLowerCase() !== "p" || (from & 7) === (to & 7) || map[to]) return null
+    return (from & ~7) | (to & 7)
+}
+
+function isCapture(map, from, to) {
+    return Boolean(map[to]) || enPassantSquare(map, from, to) !== null
+}
+
+// Move a piece on a parsed map, including en passant, the castling rook and promotion.
+function applyMove(map, from, to, promotion) {
+    const piece = map[from]
+    if (!piece) return
+    const taken = enPassantSquare(map, from, to)
+    if (taken !== null) map[taken] = null
+    if (piece.symbol.toLowerCase() === "k" && Math.abs((to & 7) - (from & 7)) === 2) {
+        const kingSide = (to & 7) === 6
+        const rookFrom = (from & ~7) | (kingSide ? 7 : 0)
+        map[(from & ~7) | (kingSide ? 5 : 3)] = map[rookFrom]
+        map[rookFrom] = null
+    }
+    map[to] = promotion ? { symbol: piece.white ? promotion.toUpperCase() : promotion, white: piece.white } : piece
+    map[from] = null
+}
+
 function isMittens() {
     return Boolean(state && state.mode === "engine" && (state.mittens || Number(state.elo) === ELO_MITTENS))
 }
@@ -959,9 +986,8 @@ function render() {
     const map = parseFen(state.fen)
     // Optimistic: khi nuoc cua ta chua duoc server xac nhan, tu di chuyen quan trong ban co tam thoi.
     const ourUci = optimistic ? squareName(optimistic.from) + squareName(optimistic.to) : ""
-    if (optimistic && state.last_move !== ourUci) {
-        map[optimistic.to] = map[optimistic.from]
-        map[optimistic.from] = null
+    if (optimistic && !(state.last_move || "").startsWith(ourUci)) {
+        applyMove(map, optimistic.from, optimistic.to, optimistic.promotion)
     }
     const flip = myColor() === "black"
     const bottomColor = flip ? "black" : "white"
@@ -1024,7 +1050,7 @@ function render() {
         if (state.over) {
             sfx("mate")
         } else {
-            const captured = Boolean(prevFen && parseFen(prevFen)[parseSquare(state.last_move.slice(2, 4))])
+            const captured = Boolean(prevFen && isCapture(parseFen(prevFen), parseSquare(state.last_move.slice(0, 2)), parseSquare(state.last_move.slice(2, 4))))
             sfx(captured ? "capture" : "move")
         }
     }
@@ -1635,11 +1661,10 @@ async function apiMove(fromIdx, toIdx, promotion) {
     busy = true
     try { flipClockLocally() } catch (e) { console.error(e) }
     // Di quan NGAY TAI CHO (khong cho bot tra loi): hien truoc, hoi sau.
-    // Promotion tam hien con tuong cho den khi server tra FEN moi.
-    const uci = squareName(fromIdx) + squareName(toIdx)
-    optimistic = { from: fromIdx, to: toIdx }
-    lastAnimatedUci = uci          // echo tu server cung nuoc nay -> khong bi animate lan nua
-    const capturedNow = Boolean(parseFen(state.fen)[toIdx])      // oversquare co quan truoc khi dat = nuoc an quan (khong tinh en passant)
+        const uci = squareName(fromIdx) + squareName(toIdx)
+    optimistic = { from: fromIdx, to: toIdx, promotion }
+    lastAnimatedUci = uci + (promotion || "")          // echo tu server cung nuoc nay -> khong bi animate lan nua
+    const capturedNow = isCapture(parseFen(state.fen), fromIdx, toIdx)      // tinh ca en passant
     sel = null
     hint = null
     try { render(); animateLastMove(uci) } catch (e) { console.error(e) }
@@ -1658,7 +1683,7 @@ async function apiMove(fromIdx, toIdx, promotion) {
         render()
         maybeMittensFx(beforeMove, state)
         maybeJingle(beforeMove)
-        if (lastAnimatedUci === uci && state.over) {sfx("mate")}      // tran ket thuc do nuoc cua ta ->
+        if (lastAnimatedUci.startsWith(uci) && state.over) {sfx("mate")}      // tran ket thuc do nuoc cua ta ->
     } catch (e) {
         optimistic = null          // that bai -> quan quay ve o cu (render lai tu FEN that)
         toast(e.message)

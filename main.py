@@ -10122,16 +10122,22 @@ async def on_message(message):
         await send_with_retry(message.channel, "It's not your turn yet.")
         return
     move_str = chess_move_match.group(1).strip()
+    if chess_manager.needs_engine_move(channel_id):
+      # Arona's turn got lost (engine error / restart): play it before accepting the user's move.
+      success, msg, _ = await chess_manager.engine_play_move(channel_id)
+      image = base64.b64decode(chess_manager.get_board_image_base64(channel_id))
+      await send_with_retry(message.channel, msg if success else f"Engine move failed: {msg}")
+      await message.channel.send(file=discord.File(BytesIO(image), filename="chess_board.png"))
+      return
     success, msg, _ = chess_manager.play_user_move(channel_id, move_str)
     if not success:
       await send_with_retry(message.channel, f"Move failed: {msg}")
       return
     reply_lines = [msg]
-    board = chess_manager._get_game(channel_id)
-    if is_engine and not board.is_game_over():
+    if is_engine and not chess_manager.is_game_over(channel_id):
       eng_success, eng_msg, _ = await chess_manager.engine_play_move(channel_id)
       reply_lines.append(eng_msg if eng_success else f"Engine move failed: {eng_msg}")
-    elif is_pvp and not board.is_game_over():
+    elif is_pvp and not chess_manager.is_game_over(channel_id):
       next_id = chess_manager.get_pvp_turn_user_id(channel_id)
       reply_lines.append(f"It's <@{next_id}>'s turn.")
     board_img_b64 = chess_manager.get_board_image_base64(channel_id)

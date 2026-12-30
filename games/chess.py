@@ -34,6 +34,26 @@ def shown_elo(elo):
     """The number to display: every full-power setting is shown as the estimated real strength."""
     return CHESS_FULL_POWER_SHOWN_ELO if elo and elo > FULL_POWER_ABOVE else elo
 
+def board_over(board) -> bool:
+    """Game finished on the board. Threefold and fifty-move draws apply automatically (like chess.com)."""
+    return board.is_game_over() or board.is_fifty_moves() or board.is_repetition(3)
+
+
+def draw_or_mate(board) -> str:
+    """'checkmate', the kind of draw, or '' while the game goes on."""
+    if board.is_checkmate():
+        return "checkmate"
+    if board.is_stalemate():
+        return "stalemate"
+    if board.is_insufficient_material():
+        return "insufficient material"
+    if board.is_fifty_moves() or board.is_seventyfive_moves():
+        return "fifty-move rule"
+    if board.is_repetition(3):
+        return "threefold repetition"
+    return ""
+
+
 class DiscordChessManager:
     def __init__(self):
         self.COLOR_LIGHT = "#EBECD0"
@@ -302,20 +322,11 @@ class DiscordChessManager:
             if board.has_insufficient_material(winner_color):
                 return "Draw — timeout vs insufficient material."
             return f"{'Black' if flagged == 'white' else 'White'} wins on time!"
-        if board.is_checkmate():
+        outcome = draw_or_mate(board)
+        if outcome == "checkmate":
             winner = "White" if board.turn == chess.BLACK else "Black"
             return f"{winner} wins by checkmate!"
-        if board.is_stalemate():
-            return "Draw — stalemate."
-        if board.is_insufficient_material():
-            return "Draw — insufficient material."
-        if board.is_check():
-            return ""
-        if board.is_fifty_moves():
-            return "Draw — fifty-move rule."
-        if board.is_repetition():
-            return "Draw — threefold repetition."
-        return ""
+        return f"Draw — {outcome}." if outcome else ""
 
     def load_engine_sessions(self):
         """Load per-channel engine session (elo) state from disk."""
@@ -586,7 +597,7 @@ class DiscordChessManager:
             return None
         remaining = float(clk[color])
         board = self._get_game(channel_id)
-        if self._clock_running(channel_id) and not board.is_game_over() and not self.resigned.get(channel_id):
+        if self._clock_running(channel_id) and not board_over(board) and not self.resigned.get(channel_id):
             turn = "white" if board.turn == chess.WHITE else "black"
             if turn == color:
                 remaining -= time.time() - clk["last"]
@@ -598,7 +609,7 @@ class DiscordChessManager:
         if not clk or clk.get("flagged") or self.resigned.get(channel_id):
             return
         board = self._get_game(channel_id)
-        if board.is_game_over() or not self._clock_running(channel_id):
+        if board_over(board) or not self._clock_running(channel_id):
             return
         turn = "white" if board.turn == chess.WHITE else "black"
         if self._clock_remaining(channel_id, turn) <= 0:
@@ -759,7 +770,7 @@ class DiscordChessManager:
         """Board-level game over, or the human already resigned."""
         board = self._get_game(channel_id)
         self._check_flag(channel_id)
-        return board.is_game_over() or self.resigned.get(channel_id, False) or self._flagged_side(channel_id) is not None
+        return board_over(board) or bool(self.resigned.get(channel_id)) or self._flagged_side(channel_id) is not None
 
     def _get_engine_lock(self, channel_id) -> asyncio.Lock:
         lock = self._engine_locks.get(channel_id)
@@ -768,6 +779,18 @@ class DiscordChessManager:
             self._engine_locks[channel_id] = lock
         return lock
 
+    def is_arona_turn(self, channel_id) -> bool:
+        if not self.is_engine_game(channel_id):
+            return False
+        user = chess.WHITE if self.get_user_color(channel_id) == "white" else chess.BLACK
+        return self._get_game(channel_id).turn != user
+
+    def needs_engine_move(self, channel_id) -> bool:
+        """Arona's turn but nobody is computing her move (engine error, bot restart)."""
+        return (self.has_engine() and self.is_arona_turn(channel_id)
+                and not self.is_game_over(channel_id)
+                and not self._get_engine_lock(channel_id).locked())
+
     def play_user_move(self, channel_id, move_str: str) -> Tuple[bool, str, Optional[chess.Move]]:
         """
         Apply a single move from the human player (White) to the board.
@@ -775,11 +798,13 @@ class DiscordChessManager:
         move(), which is the Gemini-tool-facing entry point.
         """
         board = self._get_game(channel_id)
-        if board.is_game_over():
-            return False, "The game is already over. Use `!arona chess restart` to play again.", None
         self._check_flag(channel_id)
         if self._flagged_side(channel_id):
             return False, "Time's up — the game is already over.", None
+        if self.is_game_over(channel_id):
+            return False, "The game is already over. Use `!arona chess restart` to play again.", None
+        if self.is_arona_turn(channel_id):
+            return False, "It's Arona's turn — wait for her move.", None
 
         clean_move = move_str.strip()
         if not clean_move:
@@ -806,12 +831,11 @@ class DiscordChessManager:
         self._last_user_move_time[channel_id] = time.monotonic()
 
         status = f"You played: {clean_move}"
-        if board.is_checkmate():
+        outcome = draw_or_mate(board)
+        if outcome == "checkmate":
             status += " — Checkmate! You win!"
-        elif board.is_stalemate():
-            status += " — Stalemate (Draw)."
-        elif board.is_insufficient_material():
-            status += " — Draw (insufficient material)."
+        elif outcome:
+            status += f" — Draw ({outcome})."
         elif board.is_check():
             status += " — Check!"
         return True, status, move
@@ -880,7 +904,7 @@ class DiscordChessManager:
             return False, "No local chess engine available.", None
 
         board = self._get_game(channel_id)
-        if board.is_game_over():
+        if board_over(board) or self.resigned.get(channel_id):
             return False, "Game is already over.", None
         self._check_flag(channel_id)
         if self._flagged_side(channel_id):
@@ -890,13 +914,23 @@ class DiscordChessManager:
         full_power = elo > FULL_POWER_ABOVE or elo == MITTENS_ELO
         lock = self._get_engine_lock(channel_id)
 
-        # Pause so the user actually sees their move on the board before Arona
-        # starts searching (the remaining CHESS_ENGINE_MOVE_TIME window).
-        start_wait = 0 if full_power else self._engine_start_wait(channel_id)
-        if start_wait > 0:
-            await asyncio.sleep(start_wait)
-
         async with lock:
+            # Pause so the user actually sees their move on the board before Arona
+            # starts searching (the remaining CHESS_ENGINE_MOVE_TIME window).
+            start_wait = 0 if full_power else self._engine_start_wait(channel_id)
+            if start_wait > 0:
+                await asyncio.sleep(start_wait)
+
+            plies_before = len(board.move_stack)
+
+            def stale() -> bool:
+                """Resigned, restarted, stopped or already moved while we were waiting."""
+                return (self.games.get(channel_id) is not board or len(board.move_stack) != plies_before
+                        or not self.is_engine_game(channel_id) or bool(self.resigned.get(channel_id))
+                        or board_over(board))
+
+            if stale() or not self.is_arona_turn(channel_id):
+                return True, self.get_game_result_text(channel_id), None
             engine = None
             try:
                 if not full_power:
@@ -935,19 +969,19 @@ class DiscordChessManager:
                 self._check_flag(channel_id)
                 if self._flagged_side(channel_id):
                     return True, "Arona ran out of time!", None
-                plies_before = len(board.move_stack)
+                if stale():
+                    return True, self.get_game_result_text(channel_id), None
 
                 board.push(move)
                 self.save_games()
 
                 self._clock_on_move(channel_id, engine_color, plies_before)
                 status = f"Arona played: {move.uci()}"
-                if board.is_checkmate():
+                outcome = draw_or_mate(board)
+                if outcome == "checkmate":
                     status += " — Checkmate! Arona wins."
-                elif board.is_stalemate():
-                    status += " — Stalemate (Draw)."
-                elif board.is_insufficient_material():
-                    status += " — Draw (insufficient material)."
+                elif outcome:
+                    status += f" — Draw ({outcome})."
                 elif board.is_check():
                     status += " — Check!"
                 return True, status, move
@@ -970,7 +1004,7 @@ class DiscordChessManager:
         if not self.has_engine():
             return None
         board = self._get_game(channel_id)
-        if board.is_game_over():
+        if self.is_game_over(channel_id):
             return None
         elo = self.get_engine_elo(channel_id) or CHESS_ENGINE_DEFAULT_ELO
         lock = self._get_engine_lock(channel_id)
@@ -1162,8 +1196,10 @@ class DiscordChessManager:
         Returns (Success, Message, LastMoveObject)
         """
         board = self._get_game(channel_id)
+        if self.is_game_over(channel_id):
+            return False, "The game is already over. Reset the board to start a new one.", None
         try:
-            moves_input = uci_move.replace("-", "").strip()
+            moves_input = uci_move.strip()
             moves_list = [m.strip() for m in moves_input.replace(",", " ").split() if m.strip()]
             
             if not moves_list:
@@ -1173,8 +1209,8 @@ class DiscordChessManager:
             status_messages = []
             
             for i, clean_move in enumerate(moves_list[:2]):
-                if self._is_promotion_move(board, clean_move):
-                    if len(clean_move) < 5:
+                if self._is_promotion_move(board, clean_move.replace("-", "")):
+                    if len(clean_move.replace("-", "")) < 5:
                         return False, f"Move {i+1}: Pawn promotion detected. Specify piece: e.g., a7a8q (Q/R/B/N).", None
                 
                 try:
@@ -1193,16 +1229,20 @@ class DiscordChessManager:
                 player = "User" if i == 0 else "Arona"
                 status = f"{player}: {clean_move}"
                 
-                if board.is_checkmate():
-                    status += " - Checkmate! Game over.\n Reseting game!"
-                    DiscordChessManager().reset_game(channel_id)
-                elif board.is_check():
+                outcome = draw_or_mate(board)
+                if outcome:
+                    status += " - Checkmate! Game over." if outcome == "checkmate" else f" - Draw ({outcome}). Game over."
+                    # Engine/PvP games keep the final position, like every other move path.
+                    if not (self.is_engine_game(channel_id) or self.is_pvp_game(channel_id)):
+                        self.save_games()          # record the finished game before replacing it
+                        self.reset_game(channel_id)
+                        status += " The board has been reset."
+                    status_messages.append(status)
+                    break
+                if board.is_check():
                     status += " - Check!"
-                elif board.is_stalemate():
-                    status += " - Stalemate (Draw).\n Reseting game!"
-                    DiscordChessManager().reset_game(channel_id)
                 
-                if player == "User" and not self._is_promotion_move(board, clean_move) and not board.is_checkmate() and not board.is_stalemate():
+                if player == "User":
                     status += "\nArona's turn now! Call this function again to make your move."
                 status_messages.append(status)
             

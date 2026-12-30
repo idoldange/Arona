@@ -345,7 +345,7 @@ class ChessNewGameButton(discord.ui.Button):
         board = chess_manager._get_game(channel_id)
         self.parent_view.current_targets = []
         self.parent_view._build_from_stage()
-        if board.is_game_over():
+        if chess_manager.is_game_over(channel_id):
             self.parent_view.stop()
         file = _board_file(channel_id)
         await interaction.response.edit_message(content="\n".join(reply_lines), attachments=[file], view=self.parent_view)
@@ -359,10 +359,19 @@ class ChessRefreshButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction):
         if not await self.parent_view._check_owner(interaction):
             return
+        channel_id = self.parent_view.channel_id
         self.parent_view.current_targets = []
+        if chess_manager.needs_engine_move(channel_id):
+            # Arona's turn got lost (engine error / restart): this button makes her move.
+            await interaction.response.defer()
+            success, msg, _ = await chess_manager.engine_play_move(channel_id)
+            self.parent_view._build_from_stage()
+            await interaction.edit_original_response(
+                content=msg if success else f"Engine move failed: {msg}",
+                attachments=[_board_file(channel_id)], view=self.parent_view)
+            return
         self.parent_view._build_from_stage()
-        file = _board_file(self.parent_view.channel_id)
-        await interaction.response.edit_message(attachments=[file], view=self.parent_view)
+        await interaction.response.edit_message(attachments=[_board_file(channel_id)], view=self.parent_view)
 
 
 # One live interactive board per channel. Keeping the newest view over a
@@ -425,7 +434,7 @@ class ChessBoardView(discord.ui.View):
 
     def _build_from_stage(self):
         self.clear_items()
-        if not chess_manager.is_game_over(self.channel_id):
+        if not chess_manager.is_game_over(self.channel_id) and not chess_manager.is_arona_turn(self.channel_id):
             squares = chess_manager.get_movable_squares(self.channel_id)
             if squares:
                 self.add_item(ChessFromSelect(self, squares))

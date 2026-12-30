@@ -974,6 +974,8 @@ async def _chess_state(channel_id: int, uid: int, guild_id: int | None, sess=Non
             captured_piece = prev.piece_at(last_move.to_square)
             if captured_piece is not None:
                 last_capture = captured_piece.symbol().lower()
+            elif prev.is_en_passant(last_move):
+                last_capture = "p"
         except Exception:
             last_capture = None
     return {
