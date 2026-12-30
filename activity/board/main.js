@@ -40,6 +40,9 @@ const BUILD = "chess-clock-5"
 // 01 tram (di buon), 02 trung (an quan), 03 cao (chieu het / tran ket thuc), ui-select (bam nut / grab quan).
 // -v2 & ui-select: da cat am im o dau de "dat quan la nghe ngay".
 const SFX_URL = { move: "/sfx/chess-01-v2.mp3", capture: "/sfx/chess-02-v2.mp3", mate: "/sfx/chess-03-v2.mp3", ui: "/sfx/ui-select.mp3",
+    // Mittens laser (Evil Levy "Laser beam" by ryon-ryon) + Blue Archive booms, manually trimmed/tuned per file
+    mittensLaser: "/sfx/mittens-laser-levy.mp3",
+    mittensBoom1: "/sfx/mittens-boom-1.mp3", mittensBoom2: "/sfx/mittens-boom-2.mp3", mittensBoom3: "/sfx/mittens-boom-3.mp3",
     // Optional DDLC sounds for the Mittens popup. Not in the repo: see activity/board/ddlc/README.md
     notify: "/ddlc/hover.ogg", ddlcClick: "/ddlc/select.ogg" }
 const sfxEls = {}
@@ -54,6 +57,17 @@ function sfx(kind) {
         el.currentTime = 0
         el.play().catch(() => {})      // autoplay bi chan thi im lang, khong vang loi
     } catch (ignored) { /* khong co Audio */ }
+}
+
+// Mittens explosion SFX: each file was cut by hand so its main hit lands shortly after playback starts.
+// leadMs = start this many ms BEFORE the visual blast (mittensBlastKing fires 220ms after the laser appears).
+const MITTENS_BOOMS = [
+    { kind: "mittensBoom1", leadMs: 100 },   // SE_Boom_02: peak ~0.12s, trimmed to 1.45s
+    { kind: "mittensBoom2", leadMs: 50 },    // SE_Boom_04: first hit ~0.05s, trimmed to 1.10s
+    { kind: "mittensBoom3", leadMs: 80 },    // SE_Boom_01: main hit ~0.09s after trimming 0.86s head, 1.69s
+]
+function mittensBoomPick() {
+    return MITTENS_BOOMS[Math.floor(Math.random() * MITTENS_BOOMS.length)]
 }
 
 // ui-select phat MOI LAN click/cham bat ky dau tren trang (khong can trung nut nao). Dung capture de van chay
@@ -1243,6 +1257,7 @@ function mittensLaser() {
     const mx = (pts[0].x + pts[1].x) / 2, my = (pts[0].y + pts[1].y) / 2
     const eyes = pts.map(pt => ({ ...pt, tx: cx + pt.x - mx, ty: cy + pt.y - my }))      // exactly parallel
     const fx = mittensFxLayer()
+    sfx("mittensLaser")
     for (const eye of eyes) {
         const dx = eye.tx - eye.x, dy = eye.ty - eye.y
         const len = Math.max(1, Math.hypot(dx, dy))
@@ -1270,6 +1285,8 @@ function mittensLaser() {
         setTimeout(() => { beam.style.opacity = "0" }, 420)
         setTimeout(() => { rot.remove() }, 620)
     }
+    const boom = mittensBoomPick()
+    setTimeout(() => sfx(boom.kind), Math.max(0, 220 - boom.leadMs))
     setTimeout(() => mittensBlastKing(kingSq, loser, kingRect), 220)
 }
 

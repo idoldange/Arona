@@ -123,6 +123,7 @@ CHESS_ENGINE_MIN_ELO     = 400
 CHESS_ENGINE_MAX_ELO     = 3200  # anything above 3190 = full power, one slider notch
 # Full power (top of the slider)
 CHESS_FULL_POWER_TIME     = 6.0   # max seconds per move
+CHESS_MITTENS_TIME        = 12.0  # max seconds per move for Mittens (Elo 1): double full power
 CHESS_FULL_POWER_SHOWN_ELO = 3800 # displayed strength: estimate on the CCRL Blitz scale, not measured
 CHESS_FULL_POWER_DYNAMIC  = True  # Stockfish decides: easy moves fast, hard ones up to the time above
 CHESS_FULL_POWER_THREADS  = 12    # CPU threads for Stockfish at full power

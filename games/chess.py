@@ -19,6 +19,7 @@ from config import (
     CHESS_ENGINE_MIN_ELO,
     CHESS_ENGINE_MAX_ELO,
     CHESS_FULL_POWER_TIME,
+    CHESS_MITTENS_TIME,
     CHESS_FULL_POWER_SHOWN_ELO,
     CHESS_FULL_POWER_THREADS,
     CHESS_FULL_POWER_HASH_MB,
@@ -885,7 +886,9 @@ class DiscordChessManager:
             await engine.configure(options)
 
     def _full_power_time(self, elo: int) -> float:
-        """Time cap in seconds per move at full power."""
+        """Time cap in seconds per move at full power; Mittens (Elo 1) gets double."""
+        if elo == MITTENS_ELO:
+            return CHESS_MITTENS_TIME
         return CHESS_FULL_POWER_TIME
 
     def _dynamic_think_time(self, board) -> float:
