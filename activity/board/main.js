@@ -44,7 +44,7 @@ const SFX_URL = { move: "/sfx/chess-01-v2.mp3", capture: "/sfx/chess-02-v2.mp3",
     mittensLaser: "/sfx/mittens-laser-levy.mp3",
     mittensBoom1: "/sfx/mittens-boom-1.mp3", mittensBoom2: "/sfx/mittens-boom-2.mp3", mittensBoom3: "/sfx/mittens-boom-3.mp3",
     // Optional DDLC sounds for the Mittens popup. Not in the repo: see activity/board/ddlc/README.md
-    notify: "/ddlc/hover.ogg", ddlcClick: "/ddlc/select.ogg" }
+    notify: "/ddlc/hover.ogg", ddlcClick: "/ddlc/select.ogg", popupBgm: "/ddlc/m1.ogg" }
 const sfxEls = {}
 let ddlcPopupOpen = false        // the popup plays its own click, so ui-select stays quiet meanwhile
 function sfxEl(kind) {
@@ -161,6 +161,7 @@ async function bgmPlay(entry) {
         if (bgmAudio) { try { bgmAudio.pause() } catch (ignored) { /* */ } }
         bgmAudio = new Audio(res.src)
         bgmAudio.loop = true
+        bgmAudio.muted = popupMusicOn
         bgmAudio.volume = bgmLevel()
         await bgmAudio.play()
         bgmPlayingKey = entry.key || "custom"
@@ -1839,6 +1840,45 @@ function mittensPopupDraw() {
     return { x: x0, y: y0, w: m.w * scale, h: m.h * scale }
 }
 
+// "Just Monika." loops quietly while the popup is up; the player's own music is muted meanwhile.
+// muted (not volume) because iOS ignores volume. No file installed -> the BGM keeps playing.
+let popupMusicOn = false
+let popupFade = null
+
+function muteGameMusic(muted) {
+    popupMusicOn = muted
+    for (const audio of [bgmAudio, jingleAudio, voiceAudio]) { if (audio) audio.muted = muted }
+}
+
+function startPopupMusic() {
+    const volume = level("bgm") * 0.35
+    if (volume <= 0) return
+    clearInterval(popupFade)
+    const music = sfxEl("popupBgm")
+    music.loop = true
+    music.volume = volume
+    music.currentTime = 0
+    music.play().then(() => {
+        if (ddlcPopupOpen) muteGameMusic(true)
+        else music.pause()                      // closed before it could start
+    }).catch(() => {})
+}
+
+function stopPopupMusic() {
+    const music = sfxEl("popupBgm")
+    const step = music.volume / 8
+    let left = 8
+    clearInterval(popupFade)
+    popupFade = setInterval(() => {
+        left -= 1
+        music.volume = Math.max(0, step * left)
+        if (left > 0) return
+        clearInterval(popupFade)
+        music.pause()
+        muteGameMusic(false)
+    }, 50)
+}
+
 function showMittensResignPopup() {
     const popup = $("mittens-popup")
     if (!popup) return Promise.resolve()
@@ -1865,6 +1905,7 @@ function showMittensResignPopup() {
             done = true
             popup.hidden = true
             ddlcPopupOpen = false
+            stopPopupMusic()
             sfx(sfxEl("ddlcClick").error ? "ui" : "ddlcClick")      // file not installed -> normal click
             document.removeEventListener("keydown", onKey, true)
             window.removeEventListener("resize", onResize)
@@ -1877,6 +1918,7 @@ function showMittensResignPopup() {
         ddlcPopupOpen = true
         sfxEl("ddlcClick")        // start loading now so it is ready when the popup closes
         sfx("notify")
+        startPopupMusic()
         card = mittensPopupDraw()
         if (okBtn) okBtn.addEventListener("click", onOkClick)
         popup.addEventListener("click", onPopupClick)
