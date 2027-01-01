@@ -6,7 +6,7 @@ them, take them from your own copy of the game.
 
 | File in this folder | Played when                  |
 |---------------------|------------------------------|
-| `hover.ogg`         | the popup appears            |
+| `hover.ogg`         | the popup appears, OK hover  |
 | `select.ogg`        | the popup is closed          |
 | `m1.ogg`            | loops while the popup is up ("Just Monika.") |
 

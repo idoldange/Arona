@@ -1888,6 +1888,7 @@ function showMittensResignPopup() {
         let card = null
         const onResize = () => { card = mittensPopupDraw() }
         const onOkClick = (ev) => { ev.stopPropagation(); finish() }
+        const onOkHover = (ev) => { if (ev.pointerType !== "touch") sfx("notify") }      // DDLC hover sound; a tap only clicks
         const onPopupClick = (ev) => {
             if (!card) return
             const inside = ev.clientX >= card.x && ev.clientX <= card.x + card.w && ev.clientY >= card.y && ev.clientY <= card.y + card.h
@@ -1911,6 +1912,7 @@ function showMittensResignPopup() {
             window.removeEventListener("resize", onResize)
             popup.removeEventListener("click", onPopupClick)
             if (okBtn) okBtn.removeEventListener("click", onOkClick)
+            if (okBtn) okBtn.removeEventListener("pointerenter", onOkHover)
             resolve()
         }
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
@@ -1921,6 +1923,7 @@ function showMittensResignPopup() {
         startPopupMusic()
         card = mittensPopupDraw()
         if (okBtn) okBtn.addEventListener("click", onOkClick)
+        if (okBtn) okBtn.addEventListener("pointerenter", onOkHover)
         popup.addEventListener("click", onPopupClick)
         document.addEventListener("keydown", onKey, true)
         window.addEventListener("resize", onResize)
