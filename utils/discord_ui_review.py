@@ -63,6 +63,34 @@ class ReviewPages(discord.ui.View):
     async def home(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._show(interaction, -1)
 
+    @discord.ui.button(label="Export PGN", emoji="📄", style=discord.ButtonStyle.secondary, row=1)
+    async def export_pgn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await _send_pgn_ephemeral(interaction, "last")
+        except Exception as e:
+            console.log(f"[ChessPGN] review export failed: {e}", "ERROR")
+            await interaction.followup.send("Sorry, I couldn't export the PGN.", ephemeral=True)
+
+
+async def _send_pgn_ephemeral(interaction: discord.Interaction, scope: str = "auto"):
+    from games.chess import chess_manager
+    from games import chess_pgn
+    record = chess_manager.get_pgn_record(interaction.channel_id, scope)
+    if not record or not record.get("moves"):
+        await interaction.followup.send("No chess game with moves to export here.", ephemeral=True)
+        return
+    white_name, black_name = await chess_pgn.names_for_record(
+        record, getattr(interaction, "guild", None), interaction.client)
+    pgn_text = chess_pgn.build_pgn(
+        record, white_name=white_name, black_name=black_name,
+        site=chess_pgn.site_label(getattr(interaction, "guild", None), getattr(interaction, "channel", None)))
+    filename = chess_pgn.pgn_filename(record, white_name, black_name)
+    await interaction.followup.send(
+        content=f"♟️ **{filename}** — {white_name} vs {black_name}",
+        file=discord.File(BytesIO(pgn_text.encode("utf-8")), filename=filename),
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
 
 async def make_review(channel_id) -> "tuple[discord.Embed, discord.File, ReviewPages]":
     review = await chess_review.build_review(chess_review.get_record(channel_id))
@@ -89,7 +117,24 @@ class ReviewButton(discord.ui.Button):
             await interaction.followup.send("Sorry, I couldn't make the review.", ephemeral=True)
 
 
+class ExportPgnButton(discord.ui.Button):
+    """Persistent: sends the current/last game as a .pgn file, private to the clicker."""
+
+    def __init__(self, row: "int | None" = None):
+        super().__init__(label="Export PGN", emoji="📄", style=discord.ButtonStyle.secondary,
+                         custom_id="arona_chess_export_pgn", row=row)
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await _send_pgn_ephemeral(interaction, "auto")
+        except Exception as e:
+            console.log(f"[ChessPGN] button export failed: {e}", "ERROR")
+            await interaction.followup.send("Sorry, I couldn't export the PGN.", ephemeral=True)
+
+
 class ReviewStartView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
         self.add_item(ReviewButton())
+        self.add_item(ExportPgnButton())

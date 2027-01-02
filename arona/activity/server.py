@@ -1205,6 +1205,62 @@ async def coi_mw(request, handler):
 
 
 
+async def h_chess_pgn(request):
+    """Export the current/last chess game as a .pgn file into the Activity's text channel."""
+    s, uid = request["session"], request["user_id"]
+    from games.chess import chess_manager
+    from games import chess_pgn
+    channel_id = _chess_board_channel(s)
+    scope = "auto"
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and body.get("scope") in ("auto", "current", "last"):
+            scope = body["scope"]
+    except Exception:
+        pass
+    now = time.time()
+    if now - getattr(s, "last_pgn_export", 0.0) < 3.0:
+        return _deny(429, "slow down; wait a few seconds between exports")
+    record = chess_manager.get_pgn_record(channel_id, scope)
+    if not record or not record.get("moves"):
+        return _deny(400, "No chess game with moves to export.")
+    channel = _bot.get_channel(channel_id) if _bot is not None else None
+    if channel is None and _bot is not None:
+        try:
+            channel = await _bot.fetch_channel(channel_id)
+        except Exception:
+            channel = None
+    if channel is None:
+        return _deny(409, "Cannot find the channel for this Activity game.")
+    guild = getattr(channel, "guild", None)
+    try:
+        white_name, black_name = await chess_pgn.names_for_record(record, guild, _bot)
+        pgn_text = chess_pgn.build_pgn(
+            record, white_name=white_name, black_name=black_name,
+            site=chess_pgn.site_label(guild, channel))
+        filename = chess_pgn.pgn_filename(record, white_name, black_name)
+    except Exception as e:
+        console.log(f"[ChessPGN] Activity build failed in {channel_id}: {e}", "ERROR")
+        return _deny(500, f"could not build PGN: {e}")
+    s.last_pgn_export = now
+    try:
+        msg = await channel.send(
+            content=f"♟️ **{filename}** — {white_name} vs {black_name} (exported from the Activity by <@{uid}>)",
+            file=discord.File(io.BytesIO(pgn_text.encode("utf-8")), filename=filename),
+            allowed_mentions=discord.AllowedMentions.none())
+    except discord.Forbidden:
+        return _deny(502, "the bot cannot post files in that channel")
+    except discord.HTTPException as e:
+        return _deny(502, f"Discord rejected the message: {str(e)[:150]}")
+    console.log(f"Activity PGN export (scope={scope}) by user {uid} -> channel {channel_id}", "INFO")
+    return web.json_response({
+        "ok": True, "filename": filename, "message_url": msg.jump_url,
+        "white": white_name, "black": black_name,
+        "result": chess_pgn.derive_result(record),
+        "moves": len(record.get("moves") or []),
+    })
+
+
 async def _chess_review_data(request):
     """Review of this channel's newest finished game (spectators may read it too)."""
     from games import chess_review
@@ -1431,6 +1487,7 @@ def make_app() -> web.Application:
         web.post("/api/chess/hint", h_chess_hint),
         web.get("/api/chess/analysis", h_chess_analysis),
         web.get("/api/chess/review", h_chess_review),
+        web.post("/api/chess/pgn", h_chess_pgn),
         web.get("/api/chess/bgm/list", h_bgm_list),
         web.get("/api/chess/bgm/resolve", h_bgm_resolve),
     ])

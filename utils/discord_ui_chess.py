@@ -20,7 +20,7 @@ import discord
 from console import console
 from games.chess import chess_manager
 from games.chess_style import warmup as chess_warmup
-from utils.discord_ui_review import ReviewButton, ReviewStartView
+from utils.discord_ui_review import ReviewButton, ReviewStartView, ExportPgnButton
 
 # Persisted board messages: {channel_id: message_id} of the latest interactive
 # board per channel. Lets us re-attach fresh ChessBoardViews after a bot restart
@@ -439,8 +439,9 @@ class ChessBoardView(discord.ui.View):
             if squares:
                 self.add_item(ChessFromSelect(self, squares))
         if chess_manager.is_game_over(self.channel_id):
-            # this view gets stopped on game over, so only the persistent review button can still work
+            # this view gets stopped on game over, so only the persistent buttons can still work
             self.add_item(ReviewButton(row=4))
+            self.add_item(ExportPgnButton(row=4))
         self.add_item(ChessRefreshButton(self))
         self.add_item(ChessResignButton(self))
         self.add_item(ChessNewGameButton(self))

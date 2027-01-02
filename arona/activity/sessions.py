@@ -21,6 +21,7 @@ class Session:
     imports: list = field(default_factory=list)   # project da parse tu file ustx/mid trong panel (xem imports.py)
     fonts: list = field(default_factory=list)     # [(stem, path)] soundfont nguoi dung upload trong panel (Activity tai ve)
     last_export: float = 0.0
+    last_pgn_export: float = 0.0
 
     def alive(self, now: float | None = None) -> bool:
         return ((now or time.time()) - self.last_seen) < SESSION_TTL_S

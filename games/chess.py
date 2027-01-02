@@ -199,6 +199,50 @@ class DiscordChessManager:
         return (len(board.move_stack), board.peek().uci() if board.move_stack else None,
                 self.resigned.get(channel_id) or None, clock.get("flagged"))
 
+    def _pgn_result(self, channel_id) -> str:
+        result = self.get_game_result_text(channel_id)
+        if not result:
+            return "*"
+        low = result.lower()
+        if ("draw" in low or "insufficient" in low or "stalemate" in low
+                or "repetition" in low or "fifty" in low or "50-move" in low):
+            return "1/2-1/2"
+        winner = self.get_winner_color(channel_id)
+        if winner == "white":
+            return "1-0"
+        if winner == "black":
+            return "0-1"
+        return "1/2-1/2"
+
+    def _pgn_termination(self, channel_id) -> str:
+        result = self.get_game_result_text(channel_id)
+        if not result:
+            return "unterminated"
+        low = result.lower()
+        if "resign" in low:
+            return "resignation"
+        if "checkmate" in low:
+            return "checkmate"
+        if "insufficient" in low:
+            return "timeout vs insufficient material" if "timeout" in low else "insufficient material"
+        if "on time" in low or "timeout" in low or "forfeit" in low:
+            return "time forfeit"
+        if "stalemate" in low:
+            return "stalemate"
+        if "repetition" in low:
+            return "threefold repetition"
+        if "fifty" in low or "50-move" in low:
+            return "fifty-move rule"
+        if "draw" in low:
+            return "draw"
+        return "normal"
+
+    def _pgn_time_control(self, channel_id):
+        tc = self.get_time_control(channel_id)
+        if not tc:
+            return None
+        return f"{int(round(float(tc[0]) * 60))}+{int(tc[1])}"
+
     def _snapshot(self, channel_id, board) -> dict:
         pvp = self.is_pvp_game(channel_id)
         engine = self.is_engine_game(channel_id)
@@ -210,9 +254,13 @@ class DiscordChessManager:
             "pgn": board.root().variation_san(board.move_stack) if board.move_stack else "",
             "final_fen": board.fen(),
             "result": result,
+            "pgn_result": self._pgn_result(channel_id),
+            "termination": self._pgn_termination(channel_id),
+            "time_control": self._pgn_time_control(channel_id),
             "mode": "pvp" if pvp else ("engine" if engine else "chat"),
             "user_color": self.get_user_color(channel_id) if engine else "white",
             "elo": self.get_engine_elo(channel_id) if engine else None,
+            "player_id": self.get_engine_player(channel_id) if engine else None,
             "white": white, "black": black,
             "ended_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()) if result else None,
         }
@@ -1473,6 +1521,20 @@ class DiscordChessManager:
         """Get FEN or text description for Gemini to understand board state"""
         board = self._get_game(channel_id)
         return f"Current FEN: {board.fen()}\nIs Check: {board.is_check()}\nTurn: {'White' if board.turn == chess.WHITE else 'Black'}"
+
+    def get_pgn_record(self, channel_id, scope: str = "auto"):
+        """Return a history snapshot for PGN export (scope: auto|current|last)."""
+        self._record_history()
+        entry = self.history.get(str(channel_id)) or {}
+        current = entry.get("current")
+        last = entry.get("last")
+        if scope == "current":
+            rec = current
+        elif scope == "last":
+            rec = last
+        else:
+            rec = current if (current and current.get("moves")) else last
+        return dict(rec) if rec else None
 
     def get_history_text(self, channel_id) -> str:
         """What Arona reads in chat: current position and moves, plus the last finished game."""

@@ -10103,6 +10103,36 @@ async def on_message(message):
       await send_with_retry(message.channel, str(e))
     return
 
+  chess_pgn_match = re.match(r"^!arona\s+chess\s+pgn(?:\s+(.+))?$", message.content.strip(), re.IGNORECASE)
+  if chess_pgn_match:
+    console.log(f"User {message.author.display_name} used !arona chess pgn", "INFO")
+    scope = (chess_pgn_match.group(1) or "auto").strip().lower()
+    if scope not in ("auto", "current", "last"):
+      await send_with_retry(message.channel, "Usage: `!arona chess pgn [current|last]`")
+      return
+    from games import chess_pgn
+    record = chess_manager.get_pgn_record(message.channel.id, scope)
+    if not record or not record.get("moves"):
+      await send_with_retry(message.channel, "No chess game with moves to export here.")
+      return
+    try:
+      white_name, black_name = await chess_pgn.names_for_record(record, message.guild, client)
+      pgn_text = chess_pgn.build_pgn(
+        record, white_name=white_name, black_name=black_name,
+        site=chess_pgn.site_label(message.guild, message.channel),
+      )
+      filename = chess_pgn.pgn_filename(record, white_name, black_name)
+      await send_with_retry(
+        message.channel,
+        content=f"♟️ **{filename}** — {white_name} vs {black_name}",
+        file=discord.File(BytesIO(pgn_text.encode("utf-8")), filename=filename),
+        allowed_mentions=discord.AllowedMentions.none(),
+      )
+    except Exception as e:
+      console.log(f"[ChessPGN] export failed in {message.channel.id}: {e}", "ERROR")
+      await send_with_retry(message.channel, f"Failed to export PGN: {e}")
+    return
+
   chess_move_match = re.match(r"^!arona\s+chess\s+move\s+(.+)$", message.content, re.IGNORECASE)
   if chess_move_match:
     console.log(f"User {message.author.display_name} used !arona chess move", "INFO")
@@ -10198,6 +10228,7 @@ async def on_message(message):
       "`!arona chess challenge @user [white|black] [min+sec]` — challenge another member to PvP (you pick your side, optional clock)\n"
       "`!arona chess board` — show the interactive click-to-move board for the current game\n"
       "`!arona chess review` — see the mistakes in your last finished game\n"
+      "`!arona chess pgn [current|last]` — export the game as a .pgn file\n"
       "`!arona chess move <move>` — play a move (UCI or SAN, e.g. `e2e4` or `Nf3`)\n"
       "`!arona chess resign` — resign the current game\n"
       "`!arona chess stop` — end the current game (engine or PvP)\n"

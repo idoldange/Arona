@@ -18,7 +18,7 @@ const CSS = `
 #review .rv-close { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(10px + var(--rv-safe-bottom)); flex: none; min-width: 160px; min-height: 44px; padding: 0 20px; z-index: 1; background: #b33430; box-shadow: 0 4px 14px rgba(0,0,0,.55); }
 `
 
-export function createReview(apiGet) {
+export function createReview(apiGet, exportPgn) {
     let data = null
     let ply = -1          // -1 = summary / starting position
     let flip = false
@@ -154,6 +154,7 @@ export function createReview(apiGet) {
             row(button("‹ Move", () => go(ply - 1), ply < 0), button("📊 Summary", () => go(-1), ply < 0),
                 button("Move ›", () => go(ply + 1), ply >= data.plies.length - 1)),
         )
+        if (exportPgn) side.append(row(button("📄 Export PGN", () => exportPgn(), false, "rv-main")))
         node.replaceChildren(button("✕ Close", close, false, "rv-close"), board, side)
     }
 

@@ -1607,12 +1607,16 @@ function renderPanel(map) {
     syncEloRow()
     applyTheme()
     if (state.over) {
-        if (state.moves.length) actions.appendChild(actionBtn("📊 Review game", "secondary", () => review.open()))
+        if (state.moves.length) {
+            actions.appendChild(actionBtn("📊 Review game", "secondary", () => review.open()))
+            actions.appendChild(actionBtn("📄 Export PGN", "secondary", apiExportPgn))
+        }
         if (state.you.role !== "spectator" || state.mode === "engine") {
             actions.appendChild(actionBtn("↻ New game", "secondary", apiNewGame))
         }
         return
     }
+    if (state.moves.length) actions.appendChild(actionBtn("📄 Export PGN", "secondary", apiExportPgn))
     if (state.you.role === "spectator" && isPvp) return
     if (state.mode === "engine") {
         // No take-backs in timed games (the server refuses them too).
@@ -1648,7 +1652,7 @@ function apiHeaders() {
     return { "Authorization": `Bearer ${auth.token}`, "X-Channel-Id": auth.channelId }
 }
 
-const review = createReview((path, ms) => apiGet(path, ms))
+const review = createReview((path, ms) => apiGet(path, ms), () => apiExportPgn(null, "last"))
 
 async function apiGet(path, timeoutMs = 15000) {
     const res = await fetch(path, { headers: apiHeaders(), signal: AbortSignal.timeout(timeoutMs) })
@@ -1671,6 +1675,21 @@ async function apiPostRaw(path, body) {
     })
     if (!res.ok) throw new Error(await apiError(res))
     return res.json()
+}
+
+async function apiExportPgn(btn, scope) {
+    const chosen = scope || (state && state.over ? "last" : "current")
+    if (btn) btn.disabled = true
+    try {
+        const data = await apiPost("/api/chess/pgn", { scope: chosen })
+        toast(data && data.filename ? `📄 ${data.filename} sent to this channel` : "📄 PGN sent to this channel", 4200)
+        return data
+    } catch (e) {
+        toast(e.message || "PGN export failed", 4200)
+        return null
+    } finally {
+        if (btn) btn.disabled = false
+    }
 }
 
 async function apiError(res) {
