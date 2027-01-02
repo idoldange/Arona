@@ -657,9 +657,16 @@
         .opt-stage .o-close:hover .o { filter: brightness(1.4); }
         .opt-stage .o-t { position: absolute; transform: translateY(-50%); white-space: nowrap; line-height: 1; pointer-events: none; }
         .opt-stage .o-lbl { font-size: 29px; font-weight: 700; color: #506e8d; }
+        .opt-stage .o-chlbl { font-size: 32px; font-weight: 400; color: #506e8d; }
+        .opt-stage .o-mutelbl { font-size: 32px; font-weight: 400; color: #2d4663; }
         .o-thumb.muted, .o-icons.muted { filter: grayscale(1); }
         .opt-stage .o-tick { display: none; }
         .opt-stage .o-tick.on { display: block; }
+        .vol-card { position: absolute; left: 306px; top: 124px; width: 1012px; height: 433px; box-sizing: border-box; background: #fff; border: 3px solid #eeeeed; pointer-events: none; }
+        .vol-scroll { position: absolute; left: 0; top: 0; width: 100%; height: 427px; overflow-y: auto; overflow-x: hidden; background: #fff; pointer-events: auto; touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; -ms-overflow-style: none; cursor: grab; }
+        .vol-scroll.dragging { cursor: grabbing; }
+        .vol-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
+        .vol-scroll-inner { position: relative; width: 100%; height: 531px; background: url("/ba-theme/opt/vol-scroll-bg-5.png") top left / 100% 100% no-repeat #fff; }
         .o-track { position: absolute; cursor: pointer; touch-action: none; border-radius: 14px; }
         .o-track:focus-visible, .o-chk:focus-visible, .o-opt:focus-visible, .o-tab:focus-visible, .o-close:focus-visible { outline: 3px solid #6dd2ff; outline-offset: -3px; border-radius: 12px; }
         .o-field { position: absolute; display: flex; align-items: center; box-sizing: border-box; border: 2px solid #d3d9df; border-radius: 8px; background: #fff; }
@@ -816,32 +823,49 @@
       <img class="o "  src="/ba-theme/opt/sep1.png" alt="" draggable="false" style="left:34px;top:201px;width:249px;height:3px"><img class="o "  src="/ba-theme/opt/sep1.png" alt="" draggable="false" style="left:34px;top:290px;width:249px;height:3px">
       <button class="o-close" id="opt-close" type="button" aria-label="Close" style="left:1275px;top:11px;width:57px;height:57px"><img class="o "  src="/ba-theme/opt/close.png" alt="" draggable="false" style="left:8px;top:8px;width:41px;height:41px"></button>
       <section class="o-page" id="page-volume">
-      <img class="o "  src="/ba-theme/opt/vol-bg.png" alt="" draggable="false" style="left:306px;top:124px;width:1012px;height:433px">
-      <img class="o "  src="/ba-theme/opt/mute-label.png" alt="" draggable="false" style="left:1082px;top:147px;width:106px;height:275px">
-      <img class="o "  src="/ba-theme/opt/vol-labels.png" alt="" draggable="false" style="left:344px;top:147px;width:111px;height:275px">
-      <img class="o "  src="/ba-theme/opt/slider-base.png" alt="" draggable="false" style="left:541px;top:161px;width:449px;height:256px">
-      <img class="o o-icons" data-ch="master" src="/ba-theme/opt/icons-master.png" alt="" draggable="false" style="left:458px;top:147px;width:611px;height:67px">
-      <img class="o o-icons" data-ch="bgm" src="/ba-theme/opt/icons-bgm.png" alt="" draggable="false" style="left:454px;top:260px;width:606px;height:68px">
-      <img class="o o-icons" data-ch="sfx" src="/ba-theme/opt/icons-sfx.png" alt="" draggable="false" style="left:455px;top:376px;width:613px;height:46px">
-      <img class="o o-thumb" data-ch="master" src="/ba-theme/opt/thumb-sfx.png" alt="" draggable="false" style="left:957px;top:166px;width:28px;height:27px">
-      <img class="o o-thumb" data-ch="bgm" src="/ba-theme/opt/thumb-sfx.png" alt="" draggable="false" style="left:957px;top:281px;width:28px;height:27px">
-      <img class="o o-thumb" data-ch="sfx" src="/ba-theme/opt/thumb-sfx.png" alt="" draggable="false" style="left:957px;top:385px;width:28px;height:27px">
-      <img class="o "  src="/ba-theme/opt/chk-master.png" alt="" draggable="false" style="left:1220px;top:147px;width:66px;height:66px">
-      <img class="o o-tick" data-ch="master" src="/ba-theme/opt/tick-master.png" alt="" draggable="false" style="left:1226px;top:154px;width:54px;height:50px">
-      <img class="o "  src="/ba-theme/opt/chk-master.png" alt="" draggable="false" style="left:1220px;top:262px;width:66px;height:66px">
-      <img class="o o-tick" data-ch="bgm" src="/ba-theme/opt/tick-master.png" alt="" draggable="false" style="left:1226px;top:270px;width:54px;height:50px">
-      <img class="o "  src="/ba-theme/opt/chk-master.png" alt="" draggable="false" style="left:1220px;top:366px;width:66px;height:66px">
-      <img class="o o-tick" data-ch="sfx" src="/ba-theme/opt/tick-master.png" alt="" draggable="false" style="left:1226px;top:374px;width:54px;height:50px">
-      <span class="o-t o-lbl" style="left:348px;top:502px">Choose BGM</span>
-      <div class="o-field" style="left:541px;top:477px;width:745px;height:50px"><input id="bgm-custom" type="text" placeholder="Select, search or paste a Youtube link..." spellcheck="false" autocomplete="off"><button class="o-fb" id="bgm-custom-btn" type="button" aria-label="Play link"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button><button class="o-fb" id="bgm-stop" type="button" aria-label="Stop music"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></svg></button><button class="o-fb" id="bgm-caret" type="button" aria-label="Playlist"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
-      <div class="o-status" id="bgm-status" style="left:348px;top:543px"></div>
-      <div class="o-list" id="bgm-list" role="listbox" hidden style="left:541px;top:530px;width:745px"></div>
-      <div class="o-track" data-ch="master" role="slider" tabindex="0" aria-label="Master volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" style="left:535px;top:148px;width:460px;height:63px"></div>
-      <div class="o-track" data-ch="bgm" role="slider" tabindex="0" aria-label="BGM volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" style="left:535px;top:263px;width:460px;height:63px"></div>
-      <div class="o-track" data-ch="sfx" role="slider" tabindex="0" aria-label="SFX volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" style="left:535px;top:367px;width:460px;height:63px"></div>
-      <button class="o-chk" data-ch="master" type="button" role="checkbox" aria-checked="false" aria-label="Mute Master" style="left:1212px;top:139px;width:82px;height:82px"></button>
-      <button class="o-chk" data-ch="bgm" type="button" role="checkbox" aria-checked="false" aria-label="Mute BGM" style="left:1212px;top:254px;width:82px;height:82px"></button>
-      <button class="o-chk" data-ch="sfx" type="button" role="checkbox" aria-checked="false" aria-label="Mute SFX" style="left:1212px;top:358px;width:82px;height:82px"></button>
+      <div class="vol-card">
+      <div class="vol-scroll" id="vol-scroll" aria-label="Volume channels">
+      <div class="vol-scroll-inner">
+      <img class="o "  src="/ba-theme/opt/slider-base-scroll.png" alt="" draggable="false" style="left:232px;top:35px;width:449px;height:359px">
+      <span class="o-t o-chlbl" style="left:40px;top:53px">Master</span>
+      <span class="o-t o-chlbl" style="left:40px;top:168px">BGM</span>
+      <span class="o-t o-chlbl" style="left:40px;top:272px">SFX</span>
+      <span class="o-t o-chlbl" style="left:40px;top:376px">Voice</span>
+      <span class="o-t o-mutelbl" style="left:791px;top:53px">Mute</span>
+      <span class="o-t o-mutelbl" style="left:791px;top:168px">Mute</span>
+      <span class="o-t o-mutelbl" style="left:791px;top:272px">Mute</span>
+      <span class="o-t o-mutelbl" style="left:791px;top:376px">Mute</span>
+      <img class="o o-icons" data-ch="master" src="/ba-theme/opt/icons-master.png" alt="" draggable="false" style="left:149px;top:20px;width:611px;height:67px">
+      <img class="o o-icons" data-ch="bgm" src="/ba-theme/opt/icons-bgm.png" alt="" draggable="false" style="left:145px;top:133px;width:606px;height:68px">
+      <img class="o o-icons" data-ch="sfx" src="/ba-theme/opt/icons-sfx.png" alt="" draggable="false" style="left:146px;top:249px;width:613px;height:46px">
+      <img class="o o-icons" data-ch="voice" src="/ba-theme/opt/icons-sfx.png" alt="" draggable="false" style="left:146px;top:353px;width:613px;height:46px">
+      <img class="o o-thumb" data-ch="master" src="/ba-theme/opt/thumb-sfx.png" alt="" draggable="false" style="left:648px;top:39px;width:28px;height:27px">
+      <img class="o o-thumb" data-ch="bgm" src="/ba-theme/opt/thumb-sfx.png" alt="" draggable="false" style="left:648px;top:154px;width:28px;height:27px">
+      <img class="o o-thumb" data-ch="sfx" src="/ba-theme/opt/thumb-sfx.png" alt="" draggable="false" style="left:648px;top:258px;width:28px;height:27px">
+      <img class="o o-thumb" data-ch="voice" src="/ba-theme/opt/thumb-sfx.png" alt="" draggable="false" style="left:648px;top:362px;width:28px;height:27px">
+      <img class="o "  src="/ba-theme/opt/chk-master.png" alt="" draggable="false" style="left:911px;top:20px;width:66px;height:66px">
+      <img class="o o-tick" data-ch="master" src="/ba-theme/opt/tick-master.png" alt="" draggable="false" style="left:917px;top:27px;width:54px;height:50px">
+      <img class="o "  src="/ba-theme/opt/chk-master.png" alt="" draggable="false" style="left:911px;top:135px;width:66px;height:66px">
+      <img class="o o-tick" data-ch="bgm" src="/ba-theme/opt/tick-master.png" alt="" draggable="false" style="left:917px;top:143px;width:54px;height:50px">
+      <img class="o "  src="/ba-theme/opt/chk-master.png" alt="" draggable="false" style="left:911px;top:239px;width:66px;height:66px">
+      <img class="o o-tick" data-ch="sfx" src="/ba-theme/opt/tick-master.png" alt="" draggable="false" style="left:917px;top:247px;width:54px;height:50px">
+      <img class="o "  src="/ba-theme/opt/chk-master.png" alt="" draggable="false" style="left:911px;top:343px;width:66px;height:66px">
+      <img class="o o-tick" data-ch="voice" src="/ba-theme/opt/tick-master.png" alt="" draggable="false" style="left:917px;top:351px;width:54px;height:50px">
+      <div class="o-track" data-ch="master" role="slider" tabindex="0" aria-label="Master volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" style="left:226px;top:21px;width:460px;height:63px"></div>
+      <div class="o-track" data-ch="bgm" role="slider" tabindex="0" aria-label="BGM volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" style="left:226px;top:136px;width:460px;height:63px"></div>
+      <div class="o-track" data-ch="sfx" role="slider" tabindex="0" aria-label="SFX volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" style="left:226px;top:240px;width:460px;height:63px"></div>
+      <div class="o-track" data-ch="voice" role="slider" tabindex="0" aria-label="Voice volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" style="left:226px;top:344px;width:460px;height:63px"></div>
+      <button class="o-chk" data-ch="master" type="button" role="checkbox" aria-checked="false" aria-label="Mute Master" style="left:903px;top:12px;width:82px;height:82px"></button>
+      <button class="o-chk" data-ch="bgm" type="button" role="checkbox" aria-checked="false" aria-label="Mute BGM" style="left:903px;top:127px;width:82px;height:82px"></button>
+      <button class="o-chk" data-ch="sfx" type="button" role="checkbox" aria-checked="false" aria-label="Mute SFX" style="left:903px;top:231px;width:82px;height:82px"></button>
+      <button class="o-chk" data-ch="voice" type="button" role="checkbox" aria-checked="false" aria-label="Mute Voice" style="left:903px;top:335px;width:82px;height:82px"></button>
+      <span class="o-t o-lbl" style="left:39px;top:480px">Choose BGM</span>
+      <div class="o-field" style="left:232px;top:455px;width:745px;height:50px"><input id="bgm-custom" type="text" placeholder="Select, search or paste a Youtube link..." spellcheck="false" autocomplete="off"><button class="o-fb" id="bgm-custom-btn" type="button" aria-label="Play link"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button><button class="o-fb" id="bgm-stop" type="button" aria-label="Stop music"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></svg></button><button class="o-fb" id="bgm-caret" type="button" aria-label="Playlist"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+      <div class="o-status" id="bgm-status" style="left:39px;top:521px"></div>
+      <div class="o-list" id="bgm-list" role="listbox" hidden style="left:232px;bottom:79px;width:745px"></div>
+      </div>
+      </div>
+      </div>
       </section>
       <section class="o-page" id="page-theme" hidden>
       <img class="o "  src="/ba-theme/opt/theme-bg.png" alt="" draggable="false" style="left:309px;top:125px;width:1007px;height:156px">
@@ -863,7 +887,7 @@
 </div>
 <div id="gate"><iframe src="/loading/loading.html?v=15" style="position:absolute;inset:0;width:100%;height:100%;display:block;border:none;background:#000;" allow="autoplay"></iframe></div>
 <script type="module" src="/arona-boot.js?v=12"></script>
-<script type="module" src="/arona-board.js?v=43"></script>
+<script type="module" src="/arona-board.js?v=46"></script>
 <script type="module" src="/arona-fx.js?v=12"></script>
 </body>
 </html>

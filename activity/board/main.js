@@ -103,7 +103,7 @@ function updateBgmToggle() {
     if (btn) { btn.textContent = `🎵 ${bgmPrefs().label || "none"}` }
 }
 
-// Am luong: 3 kenh Master / BGM / SFX, moi kenh 0-100 + co mute. Muc hieu dung = master x kenh (0 neu mute master hoac mute kenh).
+// Am luong: 4 kenh Master / BGM / SFX / Voice, moi kenh 0-100 + co mute. Muc hieu dung = master x kenh (0 neu mute master hoac mute kenh).
 const AUDIO_KEY = "arona-audio"
 let audioPrefsCache = null
 function audioPrefs() {
@@ -116,7 +116,8 @@ function audioPrefs() {
         master: num(saved.master, 100),
         bgm: num(saved.bgm, num(bgmPrefs().vol, 35)),      // truoc day chi co 1 thanh volume chung -> lay lam muc BGM ban dau
         sfx: num(saved.sfx, 100),
-        mute: { master: !!mute.master, bgm: !!mute.bgm, sfx: !!mute.sfx },
+        voice: num(saved.voice, num(saved.sfx, 100)),      // chua co kenh rieng truoc day -> ke thua muc SFX hien tai
+        mute: { master: !!mute.master, bgm: !!mute.bgm, sfx: !!mute.sfx, voice: !!mute.voice },
     }
     return audioPrefsCache
 }
@@ -128,7 +129,7 @@ function level(ch) {
 }
 function applyAudio() {
     if (bgmAudio) { bgmAudio.volume = bgmLevel() }
-    if (voiceAudio) { voiceAudio.volume = level("sfx") }
+    if (voiceAudio) { voiceAudio.volume = level("voice") }
     if (jingleAudio) { jingleAudio.volume = level("bgm") }
     for (const el of Object.values(sfxEls)) { el.volume = level("sfx") }
     if (typeof syncOptionsUI === "function") { syncOptionsUI() }
@@ -600,7 +601,7 @@ function setTheme(next) {
 // Stage co dinh 1356x705 (don vi thiet ke); chi scale deu bang --s cho vua man hinh -> ti le khong doi du man hinh ti le nao.
 // Hai trang Volume / Theme (tab ben trai) chi mo MOT trang moi luc; phan con lai cua man hinh bi lam toi (scrim).
 const OPT_W = 1356, OPT_H = 705
-const THUMB_MIN = 545, THUMB_MAX = 957      // toa do trai cua thumb o 0% / 100% (don vi stage)
+const THUMB_MIN = 236, THUMB_MAX = 648      // toa do trai cua thumb o 0% / 100% (don vi trong vol-scroll-inner)
 const TRACK_L = 559, TRACK_R = 971          // tam thumb o 0% / 100%
 let optPage = "volume"
 
@@ -644,8 +645,8 @@ function closeOptions() {
 
 function syncOptionsUI() {
     const p = audioPrefs()
-    for (const ch of ["master", "bgm", "sfx"]) {
-        const gray = p.mute[ch] || (ch !== "master" && p.mute.master)      // mute master = tat tieng ca 2 kenh con
+    for (const ch of ["master", "bgm", "sfx", "voice"]) {
+        const gray = p.mute[ch] || (ch !== "master" && p.mute.master)      // mute master = tat tieng cac kenh con
         const thumb = document.querySelector(`.o-thumb[data-ch="${ch}"]`)
         if (thumb) {
             thumb.style.left = `${Math.round(THUMB_MIN + (THUMB_MAX - THUMB_MIN) * p[ch] / 100)}px`
@@ -734,6 +735,31 @@ function setLevel(ch, value) {
             else if (ev.key === "Home") { setLevel(ch, 0); ev.preventDefault() }
             else if (ev.key === "End") { setLevel(ch, 100); ev.preventDefault() }
         })
+    }
+    // Keo chuot de cuon danh sach kenh am luong (cam ung dung native overflow scroll).
+    const volScroll = $("vol-scroll")
+    if (volScroll) {
+        let volDrag = null
+        volScroll.addEventListener("pointerdown", (ev) => {
+            if (ev.pointerType !== "mouse" || ev.button !== 0) return
+            if (ev.target.closest && ev.target.closest("button, input, .o-track, .o-list, .o-field")) return
+            volDrag = { id: ev.pointerId, y: ev.clientY, top: volScroll.scrollTop }
+            volScroll.classList.add("dragging")
+            try { volScroll.setPointerCapture(ev.pointerId) } catch (ignored) { /* */ }
+            ev.preventDefault()
+        })
+        volScroll.addEventListener("pointermove", (ev) => {
+            if (!volDrag || ev.pointerId !== volDrag.id) return
+            const scale = stage.getBoundingClientRect().width / OPT_W || 1
+            volScroll.scrollTop = volDrag.top - (ev.clientY - volDrag.y) / scale
+        })
+        const endVolDrag = (ev) => {
+            if (!volDrag || (ev && ev.pointerId !== volDrag.id)) return
+            volDrag = null
+            volScroll.classList.remove("dragging")
+        }
+        volScroll.addEventListener("pointerup", endVolDrag)
+        volScroll.addEventListener("pointercancel", endVolDrag)
     }
     // Bam ra ngoai o chon BGM thi dong danh sach.
     stage.addEventListener("pointerdown", (ev) => { if (!ev.target.closest(".o-field, .o-list")) { closeBgmList() } })
@@ -1477,7 +1503,7 @@ function playVoice(url) {
         voiceUrl = url
         for (const ev of ["play", "pause", "ended", "timeupdate"]) { voiceAudio.addEventListener(ev, paintVoices) }
     }
-    voiceAudio.volume = level("sfx")
+    voiceAudio.volume = level("voice")
     voiceAudio.play().catch(() => paintVoices())      // autoplay bi chan -> bam nut de nghe
 }
 
