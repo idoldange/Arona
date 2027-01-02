@@ -10964,6 +10964,9 @@ async def cmd_help(cmd: str = None):
     console.log("\033[36mAvailable commands:\033[0m", "INFO")
     for name in COMMANDS:
       console.log(f"\033[36m  - {name}\033[0m", "INFO")
+    console.log("\033[36m  - ls [-la] [path] (list files inside logs/ and crashreports/ only)\033[0m", "INFO")
+    console.log("\033[36m  - cat <file> (read a file inside logs/ and crashreports/ only)\033[0m", "INFO")
+    console.log("\033[36m  - grep [-i] [-n] [-c] <pattern> [path] (search inside logs/ and crashreports/ only)\033[0m", "INFO")
     console.log("\033[36m  - clear\033[0m")
     console.log("\033[36m  - ask question ... (Ask Gemini a question)\033[0m", "INFO") 
     console.log("\033[36m  - status ... (View `help status` for more detail)\033[0m", "INFO")
@@ -10982,6 +10985,12 @@ async def cmd_help(cmd: str = None):
   
   elif target == "send":
     console.log(f"\033[36m{cmd_send.__doc__}\033[0m", "INFO")
+    return
+
+  if target in ("ls", "cat", "grep"):
+    from console.command import cmd_ls, cmd_cat, cmd_grep
+    fn = {"ls": cmd_ls, "cat": cmd_cat, "grep": cmd_grep}[target]
+    console.log(f"\033[33mHelp for '{target}':\033[0m\n\033[36m{fn.__doc__}\033[0m", "INFO")
     return
 
   handler = COMMANDS.get(target)
@@ -11201,6 +11210,30 @@ async def console_command_loop():
         await cmd_vjoin(cmd[5:].strip())
       except Exception as e:
         console.log(f"\033[31mError running vjoin: {e}\033[0m", "ERROR")
+      continue
+
+    if cmd == "ls" or cmd.startswith("ls "):
+      try:
+        from console.command import cmd_ls
+        await cmd_ls(cmd[2:].strip())
+      except Exception as e:
+        console.log(f"\033[31mError running ls: {e}\033[0m", "ERROR")
+      continue
+
+    if cmd == "cat" or cmd.startswith("cat "):
+      try:
+        from console.command import cmd_cat
+        await cmd_cat(cmd[3:].strip())
+      except Exception as e:
+        console.log(f"\033[31mError running cat: {e}\033[0m", "ERROR")
+      continue
+
+    if cmd == "grep" or cmd.startswith("grep "):
+      try:
+        from console.command import cmd_grep
+        await cmd_grep(cmd[4:].strip())
+      except Exception as e:
+        console.log(f"\033[31mError running grep: {e}\033[0m", "ERROR")
       continue
 
     handler = COMMANDS.get(cmd)
