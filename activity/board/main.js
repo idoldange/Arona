@@ -536,7 +536,7 @@ function showOverlay(src, opts = {}) {
         if (opts[key]) params.set(key, opts[key])
     }
     if (opts.report) params.set("report", "1")
-    params.set("v", "13")      // cache-bust trang overlay (Discord cache ca ban CSS rong cu)
+    params.set("v", "14")      // cache-bust trang overlay (Discord cache ca ban CSS rong cu)
     frame.src = params.toString() ? `${src}?${params.toString()}` : src
     ov.hidden = false
     overlayShown = true

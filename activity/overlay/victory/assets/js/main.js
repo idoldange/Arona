@@ -1,8 +1,8 @@
 
-const SPEC = {"title":"VICTORY!","box":[503,407,947,222],"ref":[980,541],"mode":"scale","sx":[[0.28,1.254],[0.3333,0.981],[0.3667,0.864],[0.4,0.927],[0.4333,0.985],[0.45,1.0],[1.58,1.0],[1.65,1.0]],"sy":[[0.28,1.254],[0.3333,0.981],[0.3667,0.864],[0.4,0.927],[0.4333,0.985],[0.45,1.0],[1.58,1.0],[1.65,1.0]],"tx":[[0.0,0],[3.0,0]],"ty":[[0.0,0],[3.0,0]],"anchor":[980,541],"opacity":[[0.0,0],[0.275,0],[0.305,1.0],[1.5,1.0],[1.5667,0.85],[1.6,0.55],[1.6333,0.25],[1.6667,0.0],[1.7,0.0]],"scrim":[[0.0,0.0],[0.1333,0.013],[0.1667,0.028],[0.2,0.049],[0.2333,0.089],[0.2667,0.129],[0.3,0.224],[0.3333,0.32],[0.3667,0.449],[0.4,0.576],[0.4333,0.644],[0.4667,0.649],[0.6333,0.651],[0.6667,0.657],[0.7667,0.661],[1.0,0.664],[1.2,0.665],[1.5,0.667],[1.5333,0.681],[1.5667,0.711],[1.6,0.762],[1.6333,0.831],[1.6667,0.972],[1.7,1.0]],"duration":2.9};
+const SPEC = {"title":"VICTORY!","box":[503,407,947,222],"ref":[980,541],"mode":"scale","sx":[[0.28,1.254],[0.3333,0.981],[0.3667,0.864],[0.4,0.927],[0.4333,0.985],[0.45,1.0],[1.58,1.0],[1.65,1.0]],"sy":[[0.28,1.254],[0.3333,0.981],[0.3667,0.864],[0.4,0.927],[0.4333,0.985],[0.45,1.0],[1.58,1.0],[1.65,1.0]],"tx":[[0.0,0],[3.0,0]],"ty":[[0.0,0],[3.0,0]],"anchor":[980,541],"opacity":[[0.0,0],[0.1,0],[0.5,1.0],[1.5,1.0],[1.5667,0.85],[1.6,0.55],[1.6333,0.25],[1.6667,0.0],[1.7,0.0]],"duration":2.9};
 const W = 1920, H = 1080;
 const stage=document.getElementById('stage'), mark=document.getElementById('mark'),
-      markImg=document.getElementById('markImg'), scrim=document.getElementById('scrim'),
+      markImg=document.getElementById('markImg'),
       flash=document.getElementById('flash');
 
 markImg.style.left=SPEC.box[0]+'px'; markImg.style.top=SPEC.box[1]+'px';
@@ -30,7 +30,7 @@ function samp(keys,t){
   return keys[n-1][1];
 }
 function render(t){
-  scrim.style.opacity=samp(SPEC.scrim,t);
+  // No dark backdrop: only the VICTORY! mark fades in over the board.
   mark.style.opacity=samp(SPEC.opacity,t);
   if(SPEC.mode==='translate'){
     const x=samp(SPEC.x,t), y=samp(SPEC.y,t);
